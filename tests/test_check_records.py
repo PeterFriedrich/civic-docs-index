@@ -1,0 +1,130 @@
+"""Tests for scripts/check_records.py: manifest, text, PDFs and WANTED.md can't drift apart silently."""
+
+import hashlib
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+import check_records as cr  # noqa: E402
+
+FIELDS = "document_id,title,sha256,bytes,pages,text_bytes,scanned,word_per_line,route,obtained,ingested\n"
+PDF = b"%PDF-1.4 fixture"
+SHA = hashlib.sha256(PDF).hexdigest()
+REAL_KNOWN = dict(cr.KNOWN)
+
+
+def _wanted(*rows: tuple[str, str]) -> str:
+    head = "| Id | Title | Requester | Why | Asked | Status |\n|---|---|---|---|---|---|\n"
+    return head + "".join(f"| {i} | T | `r` | why | 2026-11-27 | {s} |\n" for i, s in rows)
+
+
+GOOD = _wanted(("1", "fetched 2026-11-27, `text/1.txt`; told 2026-11-28"),
+               ("2", "fetched 2026-11-27, no text (scan); told 2026-11-28"),
+               ("3", "later"))
+
+
+def _root(tmp_path, rows=(("1", "0"), ("2", "1")), texts=("1",), pdfs=None):
+    root = tmp_path / "private"
+    (root / "text").mkdir(parents=True)
+    (root / "manifest.csv").write_text(FIELDS + "".join(f"{i},T,{SHA},1,1,1,{s},0,C,d,d\n" for i, s in rows))
+    for t in texts:
+        (root / "text" / f"{t}.txt").write_text("=== page 1 ===\nx\n")
+    if pdfs is not None:
+        (root / "pdfs").mkdir()
+        for i, data in pdfs.items():
+            (root / "pdfs" / f"{i}.pdf").write_bytes(data)
+    return root
+
+
+@pytest.fixture(autouse=True)
+def no_known(monkeypatch):
+    monkeypatch.setattr(cr, "KNOWN", {})
+
+
+def test_consistent_records_pass(tmp_path):
+    assert cr.check(_root(tmp_path), GOOD) == ([], [])
+
+
+def test_unscanned_row_without_text_fails(tmp_path):
+    errors, _ = cr.check(_root(tmp_path, texts=()), GOOD)
+    assert errors == ["1: manifest scanned=0 but no text/1.txt"]
+
+
+def test_scanned_row_with_text_fails(tmp_path):
+    errors, _ = cr.check(_root(tmp_path, texts=("1", "2")), GOOD)
+    assert errors == ["2: manifest scanned=1 but text/2.txt exists"]
+
+
+def test_text_without_manifest_row_fails(tmp_path):
+    errors, _ = cr.check(_root(tmp_path, texts=("1", "9")), GOOD)
+    assert errors == ["9: text/9.txt has no manifest row"]
+
+
+def test_fetched_but_not_in_manifest_fails(tmp_path):
+    md = GOOD + "| 4 | T | `r` | why | d | fetched 2026-11-27, `text/4.txt`; told 2026-11-28 |\n"
+    errors, _ = cr.check(_root(tmp_path), md)
+    assert errors == ["4: WANTED.md says fetched, but it is not in manifest.csv"]
+
+
+def test_ingested_but_still_later_fails(tmp_path):
+    errors, _ = cr.check(_root(tmp_path, rows=(("1", "0"), ("2", "1"), ("3", "0")), texts=("1", "3")), GOOD)
+    assert errors == ["3: in manifest.csv but WANTED.md still says 'later'"]
+
+
+def test_scan_status_against_unscanned_manifest_fails(tmp_path):
+    errors, _ = cr.check(_root(tmp_path, rows=(("1", "0"), ("2", "0")), texts=("1", "2")), GOOD)
+    assert errors == ["2: WANTED.md says scan, manifest says scanned=0"]
+
+
+def test_fetched_status_must_name_its_text(tmp_path):
+    md = GOOD.replace("`text/1.txt`", "`text/11.txt`")
+    errors, _ = cr.check(_root(tmp_path), md)
+    assert errors == ["1: WANTED.md fetched status doesn't name text/1.txt"]
+
+
+def test_not_yet_told_warns_only(tmp_path):
+    md = GOOD.replace("`text/1.txt`; told 2026-11-28", "`text/1.txt`; not yet told")
+    assert cr.check(_root(tmp_path), md) == ([], ["1: fetched but the requester isn't told yet"])
+
+
+def test_known_exception_suppresses_its_disagreement(tmp_path, monkeypatch):
+    monkeypatch.setattr(cr, "KNOWN", {"2": ("scan", "why")})
+    assert cr.check(_root(tmp_path, rows=(("1", "0"), ("2", "0")), texts=("1", "2")), GOOD) == ([], [])
+
+
+def test_stale_known_exception_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(cr, "KNOWN", {"2": ("scan", "why")})
+    errors, _ = cr.check(_root(tmp_path), GOOD)
+    assert errors == ["2: KNOWN exception no longer occurs; remove it (why)"]
+
+
+def test_matching_pdfs_pass(tmp_path):
+    assert cr.check(_root(tmp_path, pdfs={"1": PDF, "2": PDF}), GOOD) == ([], [])
+
+
+def test_missing_pdf_fails(tmp_path):
+    errors, _ = cr.check(_root(tmp_path, pdfs={"1": PDF}), GOOD)
+    assert errors == ["2: no pdfs/2.pdf"]
+
+
+def test_pdf_hash_mismatch_fails(tmp_path):
+    errors, _ = cr.check(_root(tmp_path, pdfs={"1": PDF, "2": PDF + b"x"}), GOOD)
+    assert errors == ["2: pdfs/2.pdf sha256 differs from manifest.csv"]
+
+
+def test_missing_private_repo_skips(tmp_path, capsys):
+    assert cr.main(["--root", str(tmp_path / "absent"), "--wanted", str(tmp_path / "x.md")]) == 0
+    assert "SKIP" in capsys.readouterr().out
+
+
+def test_real_records_agree(monkeypatch):
+    root = Path(__file__).resolve().parent.parent / "data" / "raw" / "private"
+    if not (root / "manifest.csv").exists():
+        pytest.skip("private repo not cloned")
+    wanted = (root.parent.parent.parent / "docs" / "WANTED.md").read_text(encoding="utf-8")
+    monkeypatch.setattr(cr, "KNOWN", REAL_KNOWN)
+    errors, _ = cr.check(root, wanted)
+    assert errors == []

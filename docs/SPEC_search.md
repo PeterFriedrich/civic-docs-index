@@ -51,9 +51,12 @@ meetings and documents separate so the crawler only adds rows.
     build counts them in `catalogue_duplicate_lines` and keeps one.
 - `report_numbers(report, document_id)`. Report numbers are parsed from titles,
   for example `FCS00406`, `CR_6605` or `OCA03356`, and stored without the
-  underscore (`CR6605`); lookups are normalised the same way. The prefixes are
-  the 16 seen at least 10 times in 2017–2025 titles (`PREFIXES` in
-  `src/build_index.py`) followed by 4–6 digits: 15,316 rows.
+  underscore or space (`CR6605`); lookups are normalised the same way. The
+  prefixes are the 16 seen at least 10 times in 2017–2025 titles (`PREFIXES` in
+  `src/build_index.py`). CR numbers have 4 digits and the rest 5, so the length
+  is fixed per prefix: a longer run is a number fused with a year
+  (`CR_44442017…` is CR4444), and 4 digits after a 5-digit prefix is a year
+  (`OCA 2018`), not a report. 15,340 rows.
   - Exact lookup goes through this table, not FTS. With the `unicode61`
     tokenizer, `CR_6605` would split into `cr` and `6605`.
 - `pages_fts(text, document_id UNINDEXED, page UNINDEXED)`, one row per
@@ -81,8 +84,9 @@ substring search is out.
 **Rebuild:** `src/build_index.py` writes a temporary file and renames it over
 the old index, so a failed build leaves the old index in place. It counts what
 it read and what it wrote, and fails on any gap: a malformed catalogue line, a
-manifest row whose text is missing, a text file with no manifest row, text
-without page markers, or a table whose row count differs from what was read.
+manifest row whose text is missing, a duplicate or malformed manifest row, a
+text file with no manifest row, text without page markers or with text before
+the first one, or a table whose row count differs from what was read.
 The real build takes 1.1 s.
 
 ## Command line: `python -m src.search`
@@ -113,14 +117,18 @@ The output is a single JSON object:
   their status. `text_hits_total` and `title_only_total` give the uncut counts,
   so a list cut by `--limit` is visibly cut.
 - The query is FTS5 syntax. One FTS5 can't parse, such as `off-highway`, is
-  retried with each word quoted, and `query_mode` says `quoted`. A document without text is reported as `scan` or
+  retried with each word quoted, and `query_mode` says `quoted` if either the
+  text or the title search needed that. Other SQLite errors are not retried;
+  they come back as `{"error": ...}` with exit 1, like a failed build. A document without text is reported as `scan` or
   `not_acquired`, never left out (SCOPE item 4). This also closes the `TODO.md`
   item "report scans as `no_text: scan`".
 - `--id` and `--report` return the document row, its meetings, and the path
   to its text file if it has one.
 - **Stale index:** `search` rebuilds first if `manifest.csv`, `text/`, a text
-  file or the catalogue is newer than the index, so a `git pull` of new text is
-  picked up with no extra step. `index_rebuilt_now` says when it did. The build
+  file or the catalogue changed since the last build, so a `git pull` of new
+  text is picked up with no extra step. The build stamps the newest input mtime
+  it saw *before* reading, and the root it read, in `meta`; a file written
+  during a build, or a different `--root`, triggers the next rebuild. `index_rebuilt_now` says when it did. The build
   takes 1.1 s, so this stays.
 
 ## Guards (tests before the build is called done)

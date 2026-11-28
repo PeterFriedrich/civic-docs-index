@@ -33,8 +33,11 @@ CATALOGUE = Path("catalogue") / "titles_2017-2025.jsonl"
 TOKENIZE = "porter unicode61 remove_diacritics 1"
 
 # Prefixes seen at least 10 times in the 2017-2025 titles; longer first so EXTCO wins over EXT.
-PREFIXES = ["UFCSD", "EXTCO", "EFRS", "FCS", "UPE", "OCC", "IIS", "OCM", "OCA", "EXT", "ELS", "CR", "CS", "CO", "CE", "ES"]
-REPORT = re.compile(r"(?<![A-Za-z0-9])(" + "|".join(PREFIXES) + r")_?(\d{4,6})")
+# CR numbers have 4 digits, the rest 5 (7,322 and ~8,000 titles). Longer runs are a number
+# fused with a year ("CR_44442017..."), so a fixed length takes the number; a 4-digit run
+# after a 5-digit prefix is a year ("OCA 2018"), not a report.
+PREFIXES = ["UFCSD", "EXTCO", "EFRS", "FCS", "UPE", "OCC", "IIS", "OCM", "OCA", "EXT", "ELS", "CS", "CO", "CE", "ES"]
+REPORT = re.compile(r"(?<![A-Za-z0-9])(?:(CR)[_ ]?(\d{4})|(" + "|".join(PREFIXES) + r")[_ ]?(\d{5}))")
 PAGE = re.compile(r"^=== page (\d+) ===$", re.M)
 
 
@@ -48,7 +51,7 @@ def norm_report(s: str) -> str:
 
 
 def report_numbers(title: str) -> set[str]:
-    return {p + n for p, n in REPORT.findall(title or "")}
+    return {a + b + c + d for a, b, c, d in REPORT.findall(title or "")}
 
 
 def split_pages(text: str) -> list[tuple[int, str]]:
@@ -89,8 +92,15 @@ def read_inputs(root: Path) -> tuple[list[dict], dict[str, dict], dict[str, str]
     counts["catalogue_duplicate_lines"] = dupes
     counts["catalogue_meetings_without_links"] = no_links
 
+    manifest = {}
     with (root / "manifest.csv").open(newline="", encoding="utf-8") as f:
-        manifest = {r["document_id"]: r for r in csv.DictReader(f)}
+        for n, r in enumerate(csv.DictReader(f), 2):
+            if r["document_id"] in manifest:
+                errors.append(f"manifest.csv line {n}: duplicate document_id {r['document_id']}")
+            elif r["scanned"] not in ("0", "1") or r["word_per_line"] not in ("0", "1") or not r["pages"].isdigit():
+                errors.append(f"manifest.csv line {n}: bad scanned/word_per_line/pages for {r['document_id']}")
+            else:
+                manifest[r["document_id"]] = r
     texts = {p.stem: p.read_text(encoding="utf-8") for p in (root / "text").glob("*.txt")} if (root / "text").is_dir() else {}
     for doc_id, r in manifest.items():
         if r["scanned"] == "0" and doc_id not in texts:
@@ -98,8 +108,11 @@ def read_inputs(root: Path) -> tuple[list[dict], dict[str, dict], dict[str, str]
     for doc_id in sorted(set(texts) - set(manifest)):
         errors.append(f"{doc_id}: text/{doc_id}.txt has no manifest row")
     for doc_id, t in texts.items():
-        if not PAGE.search(t):
+        first = PAGE.search(t)
+        if not first:
             errors.append(f"{doc_id}: text/{doc_id}.txt has no '=== page N ===' markers")
+        elif t[:first.start()].strip():
+            errors.append(f"{doc_id}: text/{doc_id}.txt has text before its first page marker")
     counts["manifest_rows"] = len(manifest)
     counts["text_files"] = len(texts)
     if errors:
@@ -107,7 +120,13 @@ def read_inputs(root: Path) -> tuple[list[dict], dict[str, dict], dict[str, str]
     return cat_lines, manifest, texts, counts
 
 
+def newest_input(root: Path) -> float:
+    return max((p.stat().st_mtime for p in input_paths(root) if p.exists()), default=0.0)
+
+
 def build(root: Path = ROOT, index: Path = INDEX) -> dict:
+    # Taken before reading, so a file changed during the build is newer than the stamp.
+    newest = newest_input(root)
     cat_lines, manifest, texts, counts = read_inputs(root)
 
     titles: dict[str, str] = {}
@@ -169,7 +188,8 @@ def build(root: Path = ROOT, index: Path = INDEX) -> dict:
             raise BuildError(f"read/written mismatch (expected, written): {gaps}")
         built = datetime.datetime.now().isoformat(timespec="seconds")
         db.executemany("INSERT INTO meta VALUES (?,?)",
-                       [("built", built), ("root", str(root)), ("read", json.dumps(counts)), ("written", json.dumps(written))])
+                       [("built", built), ("root", str(root.resolve())), ("newest_input", repr(newest)),
+                        ("read", json.dumps(counts)), ("written", json.dumps(written))])
         db.commit()
         db.close()
         os.replace(tmp, index)
@@ -186,8 +206,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         out = build(args.root, args.index)
-    except (BuildError, FileNotFoundError) as e:
-        print(json.dumps({"status": "failed", "error": str(e)}))
+    except Exception as e:  # callers read stdout as JSON; a traceback there is unreadable
+        print(json.dumps({"status": "failed", "error": f"{e.__class__.__name__}: {e}"}))
         return 1
     print(json.dumps(out))
     return 0

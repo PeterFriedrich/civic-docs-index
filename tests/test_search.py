@@ -157,6 +157,89 @@ def test_cli_without_data_reports_failure(tmp_path, capsys):
     assert "index build failed" in capsys.readouterr().out
 
 
+def test_report_numbers_take_the_prefix_length_and_skip_years():
+    assert build_index.report_numbers("Report CR 4259 Attachment") == {"CR4259"}
+    assert build_index.report_numbers("CR_44442017EdmontonNorthlands") == {"CR4444"}
+    assert build_index.report_numbers("FCS0040612 and OCA 2018 Annual Plan and ES2021") == {"FCS00406"}
+    assert build_index.report_numbers("UFCSD00123 EXTCO01234 IIS01330rev") == {"UFCSD00123", "EXTCO01234", "IIS01330"}
+
+
+def test_duplicate_manifest_id_fails(tmp_path):
+    root = _root(tmp_path)
+    m = root / "manifest.csv"
+    m.write_text(m.read_text() + "1,T1 again,s,1,1,0,1,0,C,d,d\n")
+    with pytest.raises(build_index.BuildError, match="manifest.csv line 5: duplicate document_id 1"):
+        build_index.build(root, tmp_path / "i.sqlite")
+
+
+def test_bad_manifest_value_is_a_json_error_not_a_traceback(tmp_path, capsys):
+    root = _root(tmp_path)
+    m = root / "manifest.csv"
+    m.write_text(m.read_text().replace("1,T1,s,1,2,", "1,T1,s,1,,"))
+    assert search.main(["--root", str(root), "--index", str(tmp_path / "i.sqlite"), "x"]) == 1
+    assert "bad scanned/word_per_line/pages for 1" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_text_before_first_page_marker_fails(tmp_path):
+    root = _root(tmp_path)
+    (root / "text" / "9.txt").write_text("preamble\n=== page 1 ===\nx\n")
+    with pytest.raises(build_index.BuildError, match="text before its first page marker"):
+        build_index.build(root, tmp_path / "i.sqlite")
+
+
+def test_file_changed_during_build_is_rebuilt(tmp_path):
+    index = tmp_path / "i.sqlite"
+    root = _root(tmp_path)
+    build_index.build(root, index)
+    stamp = float(dict(_db(index).execute("SELECT key, value FROM meta"))["newest_input"])
+    t = root / "text" / "1.txt"
+    os.utime(t, (stamp + 0.001, stamp + 0.001))  # newer than what was read, older than the index file
+    assert search.ensure_index(root, index) is True
+
+
+def test_index_from_another_root_is_rebuilt(tmp_path):
+    index = tmp_path / "i.sqlite"
+    other = _root(tmp_path / "b")
+    for f in [*other.rglob("*"), other]:
+        os.utime(f, (1, 1))  # older than anything, so only the root check can trigger the rebuild
+    build_index.build(_root(tmp_path / "a"), index)
+    assert search.ensure_index(other, index) is True
+
+
+def test_titles_fallback_is_reported_in_query_mode(tmp_path):
+    index = tmp_path / "i.sqlite"
+    build_index.build(_root(tmp_path), index)
+    assert search.search(_db(index), "text:rates", 10, False)["query_mode"] == "quoted"
+
+
+def test_real_sqlite_error_is_not_retried_as_a_query():
+    class Locked:
+        calls = 0
+
+        def execute(self, *a):
+            self.calls += 1
+            if self.calls == 1:
+                raise sqlite3.OperationalError("database is locked")
+            raise AssertionError("retried a non-syntax error as a quoted query")
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        search._match(Locked(), "SELECT 1", "leduc", ())
+
+
+def test_sqlite_error_is_a_json_error(tmp_path, capsys):
+    index = tmp_path / "i.sqlite"
+    root = _root(tmp_path)
+    build_index.build(root, index)
+    db = _db(index)
+    db.execute("DROP TABLE titles_fts")
+    db.commit()
+    assert search.main(["--root", str(root), "--index", str(index), "leduc"]) == 1
+    assert "no such table: titles_fts" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_limit_below_one_is_refused(tmp_path):
+    with pytest.raises(SystemExit):
+        search.main(["--root", str(tmp_path), "--limit", "0", "x"])
+
 # --- known answers on the real data (the private repo; never in CI) ---
 
 real = pytest.mark.skipif(not (REAL / "manifest.csv").exists(), reason="private repo not cloned")

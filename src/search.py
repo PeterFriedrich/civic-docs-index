@@ -31,10 +31,15 @@ TEXT_DIR = "text"
 
 
 def ensure_index(root: Path, index: Path) -> bool:
-    """Rebuild when the index is missing or older than an input. True when it rebuilt."""
+    """Rebuild when the index is missing, built from another root, or an input changed since. True when it rebuilt."""
+    if not (root / "manifest.csv").exists():
+        raise FileNotFoundError(f"no {root}/manifest.csv (private repo not cloned?)")
     if index.exists():
-        newest = max((p.stat().st_mtime for p in build_index.input_paths(root) if p.exists()), default=0)
-        if newest <= index.stat().st_mtime:
+        try:
+            meta = dict(sqlite3.connect(f"file:{index}?mode=ro", uri=True).execute("SELECT key, value FROM meta"))
+        except sqlite3.Error:
+            meta = {}
+        if meta.get("root") == str(root.resolve()) and build_index.newest_input(root) <= float(meta.get("newest_input", "inf")):
             return False
     build_index.build(root, index)
     return True
@@ -54,10 +59,16 @@ def _doc(db, doc_id: str) -> dict | None:
     return dict(zip(keys, row))
 
 
+# The messages FTS5 gives for a query it can't parse; anything else is a real error.
+SYNTAX = ("fts5: syntax error", "no such column", "unterminated string", "unknown special query")
+
+
 def _match(db, sql: str, query: str, args: tuple) -> tuple[list, str]:
     try:
         return db.execute(sql, (query, *args)).fetchall(), "fts5"
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not str(e).startswith(SYNTAX):
+            raise
         quoted = " ".join('"' + w.replace('"', '""') + '"' for w in re.findall(r"\w+", query))
         if not quoted:
             return [], "empty"
@@ -82,7 +93,9 @@ def search(db, query: str, limit: int, titles_only: bool) -> dict:
                                 "meetings": _meetings(db, doc_id)})
     rows, mode = _match(db, "SELECT document_id FROM titles_fts WHERE titles_fts MATCH ? ORDER BY bm25(titles_fts)",
                         query, ())
-    out.setdefault("query_mode", mode)
+    # "fts5" only when both searches ran the query as written.
+    if out.get("query_mode", "fts5") == "fts5":
+        out["query_mode"] = mode
     title_only = [r[0] for r in rows if r[0] not in text_ids]
     out["title_only_total"] = len(title_only)
     out["title_only"] = []
@@ -123,18 +136,24 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if sum(x is not None for x in (args.query, args.id, args.report)) != 1:
         ap.error("give exactly one of QUERY, --id, --report")
+    if args.limit < 1:
+        ap.error("--limit must be at least 1")
     try:
         rebuilt = ensure_index(args.root, args.index)
-    except (build_index.BuildError, FileNotFoundError) as e:
-        print(json.dumps({"error": f"index build failed: {e}"}))
+    except Exception as e:  # callers read stdout as JSON; a traceback there is unreadable
+        print(json.dumps({"error": f"index build failed: {e.__class__.__name__}: {e}"}))
         return 1
     db = sqlite3.connect(f"file:{args.index}?mode=ro", uri=True)
-    if args.id is not None:
-        out = lookup_id(db, args.id, args.root)
-    elif args.report is not None:
-        out = lookup_report(db, args.report, args.root)
-    else:
-        out = search(db, args.query, args.limit, args.titles_only)
+    try:
+        if args.id is not None:
+            out = lookup_id(db, args.id, args.root)
+        elif args.report is not None:
+            out = lookup_report(db, args.report, args.root)
+        else:
+            out = search(db, args.query, args.limit, args.titles_only)
+    except sqlite3.Error as e:
+        print(json.dumps({"error": f"search failed: {e.__class__.__name__}: {e}"}))
+        return 1
     out["index_built"] = db.execute("SELECT value FROM meta WHERE key='built'").fetchone()[0]
     out["index_rebuilt_now"] = rebuilt
     print(json.dumps(out, ensure_ascii=False))

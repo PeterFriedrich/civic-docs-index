@@ -26,6 +26,8 @@ status.
 the text's path there, and the requester is told by `SendMessage` (no GitHub issue,
 no item in its `TODO.md`). If the requester isn't live in `ListAgents`, the status
 says `not yet told` until it is. Add `told YYYY-MM-DD` to the status once sent.
+`scripts/check_records.py` checks each status against `manifest.csv` and `text/`
+(a row ingested but still `wanted`, a scan status the manifest disagrees with).
 
 The status says what text came out, not only that the PDF arrived:
 - `fetched YYYY-MM-DD`: full text, in the private repo at the path given.

@@ -26,8 +26,9 @@ Evidence and probe results: `docs/ACQUISITION_TESTS.md`. Decision rows:
 3. **Search**: SQLite FTS5 over the catalogue and extracted text, plus exact
    lookup by DocumentId and report number. The index is derived and gitignored.
 4. **A JSON command line** other sessions call from their own repo. A hit
-   carries DocumentId, meeting, item, page and a passage. A DocumentId whose
-   text has not been acquired is reported as such, never left out.
+   carries DocumentId, meeting, item, page and a passage. A DocumentId without
+   text is reported as such, never left out: `scan` when the PDF was acquired
+   but has no text layer, `not_acquired` otherwise.
 
 ## Out of scope
 

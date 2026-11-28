@@ -101,6 +101,24 @@ def test_stale_known_exception_fails(tmp_path, monkeypatch):
     assert errors == ["2: KNOWN exception no longer occurs; remove it (why)"]
 
 
+WORD_PER_LINE_TEXT = "=== page 1 ===\n" + "".join(f"word{i}\n \n" for i in range(20))
+
+
+def test_stale_word_per_line_flag_fails(tmp_path):
+    root = _root(tmp_path)
+    (root / "text" / "1.txt").write_text(WORD_PER_LINE_TEXT)
+    errors, _ = cr.check(root, GOOD)
+    assert errors == ["1: manifest word_per_line=0 but the text measures 1"]
+
+
+def test_re_extracted_text_with_flag_still_set_fails(tmp_path):
+    root = _root(tmp_path)
+    m = root / "manifest.csv"
+    m.write_text(m.read_text().replace(",0,0,C", ",0,1,C", 1))
+    errors, _ = cr.check(root, GOOD)
+    assert errors == ["1: manifest word_per_line=1 but the text measures 0"]
+
+
 def test_matching_pdfs_pass(tmp_path):
     assert cr.check(_root(tmp_path, pdfs={"1": PDF, "2": PDF}), GOOD) == ([], [])
 

@@ -1,0 +1,145 @@
+"""Search the civic documents index; one JSON object on stdout.
+
+    python -m src.search "lower of the two rates" [--limit 10] [--titles-only]
+    python -m src.search --id 130904
+    python -m src.search --report FCS00406
+    (all take --root and --index; defaults resolve from this file, not the working dir)
+
+From another session: cd /home/opc/civic-docs-index && .venv/bin/python -m src.search ...
+
+The query is FTS5 syntax (bare words are ANDed, "quoted phrases" match in order,
+OR / NOT / prefix*). A query FTS5 can't parse (e.g. "off-highway") is retried with
+each word quoted, and the output says so in "query_mode".
+
+A document with no text is reported with its status ("scan" or "not_acquired"),
+never left out: title matches without a text hit go in "title_only". Totals are
+given alongside the limited lists, so a cut list is visibly cut.
+
+The index is rebuilt first when any input is newer than it (src/build_index.py).
+Schema and reasons: docs/SPEC_search.md.
+"""
+import argparse
+import json
+import re
+import sqlite3
+import sys
+from pathlib import Path
+
+from src import build_index
+
+TEXT_DIR = "text"
+
+
+def ensure_index(root: Path, index: Path) -> bool:
+    """Rebuild when the index is missing or older than an input. True when it rebuilt."""
+    if index.exists():
+        newest = max((p.stat().st_mtime for p in build_index.input_paths(root) if p.exists()), default=0)
+        if newest <= index.stat().st_mtime:
+            return False
+    build_index.build(root, index)
+    return True
+
+
+def _meetings(db, doc_id: str) -> list[dict]:
+    return [{"meeting_id": m, "date": d, "meeting": n} for m, d, n in db.execute(
+        "SELECT meeting_id, date, meeting FROM appearances WHERE document_id=? ORDER BY date", (doc_id,))]
+
+
+def _doc(db, doc_id: str) -> dict | None:
+    row = db.execute("SELECT document_id, title, status, pages, word_per_line, in_catalogue FROM documents "
+                     "WHERE document_id=?", (doc_id,)).fetchone()
+    if row is None:
+        return None
+    keys = ["document_id", "title", "status", "pages", "word_per_line", "in_catalogue"]
+    return dict(zip(keys, row))
+
+
+def _match(db, sql: str, query: str, args: tuple) -> tuple[list, str]:
+    try:
+        return db.execute(sql, (query, *args)).fetchall(), "fts5"
+    except sqlite3.OperationalError:
+        quoted = " ".join('"' + w.replace('"', '""') + '"' for w in re.findall(r"\w+", query))
+        if not quoted:
+            return [], "empty"
+        return db.execute(sql, (quoted, *args)).fetchall(), "quoted"
+
+
+def search(db, query: str, limit: int, titles_only: bool) -> dict:
+    out = {"query": query}
+    text_ids: set[str] = set()
+    if not titles_only:
+        rows, mode = _match(db, "SELECT document_id, page, snippet(pages_fts, 0, '[', ']', ' … ', 24), "
+                                "bm25(pages_fts) FROM pages_fts WHERE pages_fts MATCH ? ORDER BY bm25(pages_fts)",
+                            query, ())
+        out["query_mode"] = mode
+        text_ids = {r[0] for r in rows}
+        out["text_hits_total"] = len(rows)
+        out["hits"] = []
+        for doc_id, page, snip, rank in rows[:limit]:
+            d = _doc(db, doc_id)
+            out["hits"].append({"document_id": doc_id, "title": d["title"], "source": "text", "page": int(page),
+                                "snippet": " ".join(snip.split()), "rank": round(rank, 3), "status": d["status"],
+                                "meetings": _meetings(db, doc_id)})
+    rows, mode = _match(db, "SELECT document_id FROM titles_fts WHERE titles_fts MATCH ? ORDER BY bm25(titles_fts)",
+                        query, ())
+    out.setdefault("query_mode", mode)
+    title_only = [r[0] for r in rows if r[0] not in text_ids]
+    out["title_only_total"] = len(title_only)
+    out["title_only"] = []
+    for doc_id in title_only[:limit]:
+        d = _doc(db, doc_id)
+        out["title_only"].append({"document_id": doc_id, "title": d["title"], "status": d["status"],
+                                  "meetings": _meetings(db, doc_id)})
+    return out
+
+
+def lookup_id(db, doc_id: str, root: Path) -> dict:
+    d = _doc(db, doc_id)
+    if d is None:
+        return {"id": doc_id, "found": False}
+    d["found"] = True
+    d["meetings"] = _meetings(db, doc_id)
+    d["report_numbers"] = [r for (r,) in db.execute(
+        "SELECT report FROM report_numbers WHERE document_id=? ORDER BY report", (doc_id,))]
+    d["text_path"] = str(root / TEXT_DIR / f"{doc_id}.txt") if d["status"] == "text" else None
+    return d
+
+
+def lookup_report(db, report: str, root: Path) -> dict:
+    key = build_index.norm_report(report)
+    ids = [i for (i,) in db.execute("SELECT document_id FROM report_numbers WHERE report=? ORDER BY document_id", (key,))]
+    return {"report": key, "documents": [lookup_id(db, i, root) for i in ids]}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("query", nargs="?")
+    ap.add_argument("--id", help="eSCRIBE DocumentId")
+    ap.add_argument("--report", help="report number, e.g. FCS00406 or CR_6605")
+    ap.add_argument("--limit", type=int, default=10)
+    ap.add_argument("--titles-only", action="store_true")
+    ap.add_argument("--root", type=Path, default=build_index.ROOT)
+    ap.add_argument("--index", type=Path, default=build_index.INDEX)
+    args = ap.parse_args(argv)
+    if sum(x is not None for x in (args.query, args.id, args.report)) != 1:
+        ap.error("give exactly one of QUERY, --id, --report")
+    try:
+        rebuilt = ensure_index(args.root, args.index)
+    except (build_index.BuildError, FileNotFoundError) as e:
+        print(json.dumps({"error": f"index build failed: {e}"}))
+        return 1
+    db = sqlite3.connect(f"file:{args.index}?mode=ro", uri=True)
+    if args.id is not None:
+        out = lookup_id(db, args.id, args.root)
+    elif args.report is not None:
+        out = lookup_report(db, args.report, args.root)
+    else:
+        out = search(db, args.query, args.limit, args.titles_only)
+    out["index_built"] = db.execute("SELECT value FROM meta WHERE key='built'").fetchone()[0]
+    out["index_rebuilt_now"] = rebuilt
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

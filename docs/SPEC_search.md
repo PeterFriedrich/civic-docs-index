@@ -1,6 +1,6 @@
 # SPEC: search (v1)
 
-Status: **proposed 2026-11-28, not approved.** Read this before building or changing
+Status: **approved 2026-11-28 and built** (decisions at the end). Read this before building or changing
 `src/build_index.py`, `src/search.py`, or the index schema.
 
 This builds what `docs/SCOPE.md` §"What it does" items 3 and 4 commit to, inside
@@ -42,32 +42,48 @@ meetings and documents separate so the crawler only adds rows.
   - Every catalogue id gets a row. 5 of the 19 manifest documents are not in the
     2017–2025 catalogue (the 2026 ones and the 2011 report 42331). They get a
     row with `in_catalogue=0`, so they are flagged, not dropped.
-- `appearances(document_id, meeting_id, date, meeting)`. This is a separate
-  table because 21,885 of the 37,028 ids are posted at more than one meeting,
-  for example a committee report re-posted for Council.
+- `appearances(document_id, meeting_id, date, meeting)`, one row per distinct
+  document and meeting (37,052). It is a separate table because a document can
+  be posted at more than one meeting, for example a committee report re-posted
+  for Council; that is 24 of the 37,028 ids so far, and the crawler adds more.
+  - The jsonl lists most links twice: 21,879 of its 58,932 link lines are exact
+    duplicates (the proposal misread these as 21,885 multi-meeting ids). The
+    build counts them in `catalogue_duplicate_lines` and keeps one.
 - `report_numbers(report, document_id)`. Report numbers are parsed from titles,
-  for example `FCS00406`, `CR_6605` or `OCA03356`. The common prefixes are CR,
-  FCS, UPE, CS, OCC, CO, IIS, OCM, OCA, EXT and UFCSD, and 23,667 titles carry
-  one.
+  for example `FCS00406`, `CR_6605` or `OCA03356`, and stored without the
+  underscore (`CR6605`); lookups are normalised the same way. The prefixes are
+  the 16 seen at least 10 times in 2017–2025 titles (`PREFIXES` in
+  `src/build_index.py`) followed by 4–6 digits: 15,316 rows.
   - Exact lookup goes through this table, not FTS. With the `unicode61`
     tokenizer, `CR_6605` would split into `cr` and `6605`.
-- `pages(document_id, page, text)`, plus `pages_fts` (an FTS5 external-content
-  table over `text`).
-  - Whitespace runs are collapsed to one space at index time. This makes phrase
-    search work on the 4 one-word-per-line files (286947, 295437, 9778, 78486)
-    without touching `text/`. It removes the search symptom; the extraction
-    TODO still owns the cause.
-- `titles_fts`, an FTS5 table over the distinct titles.
+- `pages_fts(text, document_id UNINDEXED, page UNINDEXED)`, one row per
+  `=== page N ===` block. A plain FTS5 table rather than external content: at
+  350 pages the duplicate copy costs nothing.
+  - **No whitespace collapse.** The proposal planned one so phrase search would
+    work on the 4 one-word-per-line files (286947, 295437, 9778, 78486). Testing
+    showed it isn't needed: FTS5 positions are token positions, so a newline is
+    no different from a space. Every 4-word phrase in 286947 matched, and 50
+    random ones in each of the others, except 2 that cross a page break. Only
+    the snippets are tidied for display. Re-extraction on the laptop changes
+    nothing here; `scripts/check_records.py` checks the manifest's
+    `word_per_line` flag against the text, so a re-extracted file must update it.
+- `titles_fts(title, document_id UNINDEXED)`, one row per document. One id
+  carries two titles (a "(1).pdf" re-upload); the first is indexed and the
+  build counts it in `catalogue_ids_with_variant_titles`.
+- `meta`: build time and the read and written counts.
 
-**Tokenizer:** `porter unicode61 remove_diacritics 2`. Porter stemming lets
+**Tokenizer:** `porter unicode61 remove_diacritics 1` (the proposal's
+`remove_diacritics 2` needs SQLite 3.27 and fails to build here). Porter stemming lets
 "assessments" find "assessment", and quoted phrases still match in order.
 SQLite here is 3.26, so the `trigram` tokenizer (3.34+) is unavailable;
 substring search is out.
 
 **Rebuild:** `src/build_index.py` writes a temporary file and renames it over
 the old index, so a failed build leaves the old index in place. It counts what
-it read and what it wrote, and fails on any gap: every manifest row, every text
-file, and every catalogue link.
+it read and what it wrote, and fails on any gap: a malformed catalogue line, a
+manifest row whose text is missing, a text file with no manifest row, text
+without page markers, or a table whose row count differs from what was read.
+The real build takes 1.1 s.
 
 ## Command line: `python -m src.search`
 
@@ -94,15 +110,18 @@ The output is a single JSON object:
 
 - Hits from text come first, ranked by `bm25`.
 - `title_only` lists documents whose title matched but whose text didn't, with
-  their status. A document without text is reported as `scan` or
+  their status. `text_hits_total` and `title_only_total` give the uncut counts,
+  so a list cut by `--limit` is visibly cut.
+- The query is FTS5 syntax. One FTS5 can't parse, such as `off-highway`, is
+  retried with each word quoted, and `query_mode` says `quoted`. A document without text is reported as `scan` or
   `not_acquired`, never left out (SCOPE item 4). This also closes the `TODO.md`
   item "report scans as `no_text: scan`".
 - `--id` and `--report` return the document row, its meetings, and the path
   to its text file if it has one.
-- **Stale index:** `search` rebuilds first if `manifest.csv`, `text/` or the
-  catalogue is newer than the index, so a `git pull` of new text is picked up
-  with no extra step. The build time is unmeasured. If it turns out to take
-  more than a few seconds, switch to telling the caller to rebuild.
+- **Stale index:** `search` rebuilds first if `manifest.csv`, `text/`, a text
+  file or the catalogue is newer than the index, so a `git pull` of new text is
+  picked up with no extra step. `index_rebuilt_now` says when it did. The build
+  takes 1.1 s, so this stays.
 
 ## Guards (tests before the build is called done)
 
@@ -111,8 +130,7 @@ The output is a single JSON object:
   line).
 - **Known answers on real data** (skip without the private repo):
   - a phrase from `text/130904.txt` page 1 finds 130904 page 1;
-  - the phrase "Negotiation Commitments" finds 9778, a one-word-per-line file,
-    which shows the whitespace collapse works;
+  - the phrase "Negotiation Commitments" finds 9778, a one-word-per-line file;
   - `--id 295439` reports `scan`;
   - `--report FCS00406` returns 130904;
   - an acquired id outside the catalogue (42331) is returned with
@@ -130,12 +148,13 @@ The output is a single JSON object:
 - Embeddings and semantic search (`docs/SCOPE.md`).
 - OCR. A scan is listed with `status: scan` until the OCR trial decides.
 
-## Decisions for the owner before building
+## Decisions (owner, 2026-11-28)
 
-1. **Tokenizer:** Porter stemming (recommended) or exact words only.
-2. **Stale index:** rebuild automatically on search (recommended) or require an
-   explicit build step.
-3. **Whitespace collapse at index time** (recommended), so the 4 one-word-per-line
-   files are searchable now instead of after re-extraction.
-4. **Two new modules,** `src/build_index.py` and `src/search.py`. CLAUDE.md
-   needs a plan for a new module; this doc is that plan.
+1. **Tokenizer:** Porter stemming.
+2. **Stale index:** rebuild automatically on search.
+3. **Whitespace collapse:** the owner accepted it if it is easy to go back on.
+   Testing showed it isn't needed, so it was dropped (see `pages_fts` above).
+4. **Two new modules,** `src/build_index.py` and `src/search.py`: approved.
+
+Guards: `tests/test_search.py`; the `word_per_line` check is in
+`tests/test_check_records.py`.

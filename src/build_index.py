@@ -1,0 +1,197 @@
+"""Build the search index from the private data repo: catalogue, manifest and page text.
+
+    python -m src.build_index [--root data/raw/private] [--index data/processed/index.sqlite]
+
+The index is derived and gitignored (docs/DECISIONS.md 2026-11-16); it is rebuilt
+from scratch into a temporary file and renamed over the old one, so a failed build
+leaves the old index in place. Schema and reasons: docs/SPEC_search.md.
+
+Every input row is accounted for. The build fails (exit 1, nothing replaced) on a
+malformed catalogue line, a manifest row whose text is missing, a text file with no
+manifest row, or text without page markers. Exact duplicate catalogue lines (the
+crawl lists most links twice) are counted and reported, not silently merged.
+
+Prints one JSON object: what was read and what was written.
+"""
+import argparse
+import csv
+import datetime
+import json
+import os
+import re
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+ROOT = REPO / "data" / "raw" / "private"
+INDEX = REPO / "data" / "processed" / "index.sqlite"
+CATALOGUE = Path("catalogue") / "titles_2017-2025.jsonl"
+
+# remove_diacritics 2 needs SQLite 3.27; this box has 3.26.
+TOKENIZE = "porter unicode61 remove_diacritics 1"
+
+# Prefixes seen at least 10 times in the 2017-2025 titles; longer first so EXTCO wins over EXT.
+PREFIXES = ["UFCSD", "EXTCO", "EFRS", "FCS", "UPE", "OCC", "IIS", "OCM", "OCA", "EXT", "ELS", "CR", "CS", "CO", "CE", "ES"]
+REPORT = re.compile(r"(?<![A-Za-z0-9])(" + "|".join(PREFIXES) + r")_?(\d{4,6})")
+PAGE = re.compile(r"^=== page (\d+) ===$", re.M)
+
+
+class BuildError(Exception):
+    pass
+
+
+def norm_report(s: str) -> str:
+    """CR_6605, cr6605 and CR6605 are one report."""
+    return s.upper().replace("_", "").replace(" ", "")
+
+
+def report_numbers(title: str) -> set[str]:
+    return {p + n for p, n in REPORT.findall(title or "")}
+
+
+def split_pages(text: str) -> list[tuple[int, str]]:
+    marks = list(PAGE.finditer(text))
+    return [(int(m.group(1)), text[m.end(): marks[i + 1].start() if i + 1 < len(marks) else len(text)].strip())
+            for i, m in enumerate(marks)]
+
+
+def input_paths(root: Path) -> list[Path]:
+    """Every file the index is built from; search compares their mtimes with the index."""
+    paths = [root / "manifest.csv", root / CATALOGUE]
+    if (root / "text").is_dir():
+        paths += [root / "text", *sorted((root / "text").glob("*.txt"))]
+    return paths
+
+
+def read_inputs(root: Path) -> tuple[list[dict], dict[str, dict], dict[str, str], dict]:
+    errors, counts = [], {}
+    cat_lines, seen = [], set()
+    dupes = no_links = 0
+    lines = (root / CATALOGUE).read_text(encoding="utf-8").splitlines()
+    for n, line in enumerate(lines, 1):
+        try:
+            d = json.loads(line)
+            key = (d["meeting_id"], d["date"], d["meeting"], d["document_id"], d["title"])
+        except (json.JSONDecodeError, KeyError, TypeError) as e:
+            errors.append(f"catalogue line {n}: {e.__class__.__name__}: {e}")
+            continue
+        if d["document_id"] is None:
+            no_links += 1
+        elif key in seen:
+            dupes += 1
+        else:
+            seen.add(key)
+            cat_lines.append(d)
+    counts["catalogue_lines"] = len(lines)
+    counts["catalogue_links"] = len(cat_lines) + dupes
+    counts["catalogue_duplicate_lines"] = dupes
+    counts["catalogue_meetings_without_links"] = no_links
+
+    with (root / "manifest.csv").open(newline="", encoding="utf-8") as f:
+        manifest = {r["document_id"]: r for r in csv.DictReader(f)}
+    texts = {p.stem: p.read_text(encoding="utf-8") for p in (root / "text").glob("*.txt")} if (root / "text").is_dir() else {}
+    for doc_id, r in manifest.items():
+        if r["scanned"] == "0" and doc_id not in texts:
+            errors.append(f"{doc_id}: manifest scanned=0 but no text/{doc_id}.txt")
+    for doc_id in sorted(set(texts) - set(manifest)):
+        errors.append(f"{doc_id}: text/{doc_id}.txt has no manifest row")
+    for doc_id, t in texts.items():
+        if not PAGE.search(t):
+            errors.append(f"{doc_id}: text/{doc_id}.txt has no '=== page N ===' markers")
+    counts["manifest_rows"] = len(manifest)
+    counts["text_files"] = len(texts)
+    if errors:
+        raise BuildError("; ".join(errors))
+    return cat_lines, manifest, texts, counts
+
+
+def build(root: Path = ROOT, index: Path = INDEX) -> dict:
+    cat_lines, manifest, texts, counts = read_inputs(root)
+
+    titles: dict[str, str] = {}
+    appearances: dict[tuple[str, str], tuple[str, str]] = {}
+    variants = set()
+    for d in cat_lines:
+        if titles.setdefault(d["document_id"], d["title"] or "") != (d["title"] or ""):
+            variants.add(d["document_id"])
+        appearances.setdefault((d["document_id"], d["meeting_id"]), (d["date"], d["meeting"]))
+    in_catalogue = set(titles)
+    # One id can carry two titles (seen once: a "(1).pdf" re-upload); the first is indexed.
+    counts["catalogue_ids_with_variant_titles"] = len(variants)
+    for doc_id, r in manifest.items():
+        titles.setdefault(doc_id, r["title"])
+
+    index.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=index.parent, prefix=".index-", suffix=".sqlite")
+    os.close(fd)
+    try:
+        db = sqlite3.connect(tmp)
+        db.executescript(f"""
+            CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE documents(document_id TEXT PRIMARY KEY, title TEXT, status TEXT NOT NULL,
+                                   pages INTEGER, word_per_line INTEGER, in_catalogue INTEGER NOT NULL);
+            CREATE TABLE appearances(document_id TEXT, meeting_id TEXT, date TEXT, meeting TEXT,
+                                     PRIMARY KEY(document_id, meeting_id));
+            CREATE TABLE report_numbers(report TEXT, document_id TEXT, PRIMARY KEY(report, document_id));
+            CREATE VIRTUAL TABLE pages_fts USING fts5(text, document_id UNINDEXED, page UNINDEXED, tokenize='{TOKENIZE}');
+            CREATE VIRTUAL TABLE titles_fts USING fts5(title, document_id UNINDEXED, tokenize='{TOKENIZE}');
+        """)
+        for doc_id, title in titles.items():
+            r = manifest.get(doc_id)
+            status = "not_acquired" if r is None else ("scan" if r["scanned"] == "1" else "text")
+            db.execute("INSERT INTO documents VALUES (?,?,?,?,?,?)",
+                       (doc_id, title, status, int(r["pages"]) if r else None,
+                        int(r["word_per_line"]) if r else None, int(doc_id in in_catalogue)))
+            db.execute("INSERT INTO titles_fts VALUES (?,?)", (title, doc_id))
+            db.executemany("INSERT OR IGNORE INTO report_numbers VALUES (?,?)",
+                           [(rep, doc_id) for rep in report_numbers(title)])
+        db.executemany("INSERT INTO appearances VALUES (?,?,?,?)",
+                       [(doc, mid, date, mtg) for (doc, mid), (date, mtg) in appearances.items()])
+        page_rows = 0
+        for doc_id, t in texts.items():
+            pages = split_pages(t)
+            db.executemany("INSERT INTO pages_fts VALUES (?,?,?)", [(text, doc_id, p) for p, text in pages])
+            page_rows += len(pages)
+
+        written = {
+            "documents": db.execute("SELECT count(*) FROM documents").fetchone()[0],
+            "documents_not_in_catalogue": db.execute("SELECT count(*) FROM documents WHERE in_catalogue=0").fetchone()[0],
+            "appearances": db.execute("SELECT count(*) FROM appearances").fetchone()[0],
+            "report_numbers": db.execute("SELECT count(*) FROM report_numbers").fetchone()[0],
+            "pages": db.execute("SELECT count(*) FROM pages_fts").fetchone()[0],
+            "titles": db.execute("SELECT count(*) FROM titles_fts").fetchone()[0],
+        }
+        expected = {"documents": len(titles), "appearances": len(appearances), "pages": page_rows, "titles": len(titles)}
+        gaps = {k: (v, written[k]) for k, v in expected.items() if written[k] != v}
+        if gaps:
+            raise BuildError(f"read/written mismatch (expected, written): {gaps}")
+        built = datetime.datetime.now().isoformat(timespec="seconds")
+        db.executemany("INSERT INTO meta VALUES (?,?)",
+                       [("built", built), ("root", str(root)), ("read", json.dumps(counts)), ("written", json.dumps(written))])
+        db.commit()
+        db.close()
+        os.replace(tmp, index)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return {"status": "built", "index": str(index), "built": built, "read": counts, "written": written}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--root", type=Path, default=ROOT)
+    ap.add_argument("--index", type=Path, default=INDEX)
+    args = ap.parse_args(argv)
+    try:
+        out = build(args.root, args.index)
+    except (BuildError, FileNotFoundError) as e:
+        print(json.dumps({"status": "failed", "error": str(e)}))
+        return 1
+    print(json.dumps(out))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

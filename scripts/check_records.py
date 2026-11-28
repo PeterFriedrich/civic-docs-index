@@ -15,7 +15,10 @@ against it:
      the status names ``text/<id>.txt``.
   4. A WANTED row still ``wanted`` or ``later`` is NOT in the manifest (it was
      fetched and the status never updated).
-  5. Where ``pdfs/`` exists (the laptop only; it is gitignored), each manifest
+  5. A text file's ``word_per_line`` flag matches its text, re-measured with
+     ``src.ingest_pdf.word_per_line``. A hand-replaced or re-extracted file with a
+     stale flag fails, so the one-word-per-line TODO closes only on the data.
+  6. Where ``pdfs/`` exists (the laptop only; it is gitignored), each manifest
      row's PDF is there and its sha256 matches.
 
 ``KNOWN`` lists disagreements already tracked in TODO.md. A known one that no
@@ -31,6 +34,9 @@ import hashlib
 import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.ingest_pdf import word_per_line  # noqa: E402
 
 # id -> (rule, why). Each is a TODO.md item; remove the entry when it is fixed.
 KNOWN: dict[str, tuple[str, str]] = {}
@@ -63,6 +69,11 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
             errors.append(f"{doc_id}: manifest scanned=1 but text/{doc_id}.txt exists")
     for doc_id in sorted(texts - set(manifest)):
         errors.append(f"{doc_id}: text/{doc_id}.txt has no manifest row")
+    for doc_id in sorted(texts & set(manifest)):
+        measured = int(word_per_line((root / "text" / f"{doc_id}.txt").read_text(encoding="utf-8")))
+        if str(measured) != manifest[doc_id]["word_per_line"]:
+            errors.append(f"{doc_id}: manifest word_per_line={manifest[doc_id]['word_per_line']} "
+                          f"but the text measures {measured}")
 
     for doc_id, status in wanted_rows(wanted_md).items():
         if status.startswith("fetched"):

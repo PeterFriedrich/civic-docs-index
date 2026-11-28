@@ -1,0 +1,205 @@
+"""Tests for src/build_index.py and src/search.py (docs/SPEC_search.md §Guards)."""
+import csv
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from src import build_index, search
+
+FIELDS = "document_id,title,sha256,bytes,pages,text_bytes,scanned,word_per_line,route,obtained,ingested\n"
+REAL = build_index.ROOT
+
+
+def _line(doc, title, meeting="m1", date="2022/02/16", name="Executive Committee"):
+    return json.dumps({"meeting_id": meeting, "date": date, "meeting": name, "document_id": doc, "title": title}) + "\n"
+
+
+def _root(tmp_path, extra_catalogue=""):
+    root = tmp_path / "private"
+    (root / "text").mkdir(parents=True)
+    (root / "catalogue").mkdir()
+    (root / build_index.CATALOGUE).write_text(
+        _line("1", "REPORT - FCS00406 - Leduc Assessment")
+        + _line("1", "REPORT - FCS00406 - Leduc Assessment")  # the crawl's exact duplicate
+        + _line("1", "REPORT - FCS00406 - Leduc Assessment", meeting="m2", date="2022/02/22", name="City Council")
+        + _line("2", "Signed Bylaw - Leduc tax")
+        + _line("3", "CR_6605 Leduc annexation update")
+        + _line(None, None, meeting="m3")
+        + extra_catalogue)
+    (root / "manifest.csv").write_text(FIELDS + "1,T1,s,1,2,1,0,0,C,d,d\n2,T2,s,1,1,0,1,0,C,d,d\n9,Outside the catalogue,s,1,1,1,0,1,C,d,d\n")
+    (root / "text" / "1.txt").write_text("=== page 1 ===\nthe lower of the two rates\n\n=== page 2 ===\nforgiveness of taxes\n")
+    (root / "text" / "9.txt").write_text("=== page 1 ===\n" + "".join(f"{w}\n \n" for w in "Negotiation Commitments for annexed land".split()))
+    return root
+
+
+def _db(index):
+    return sqlite3.connect(index)
+
+
+def test_counts_match_sources(tmp_path):
+    out = build_index.build(_root(tmp_path), tmp_path / "i.sqlite")
+    assert out["read"] == {"catalogue_lines": 6, "catalogue_links": 5, "catalogue_duplicate_lines": 1,
+                           "catalogue_meetings_without_links": 1, "manifest_rows": 3, "text_files": 2,
+                           "catalogue_ids_with_variant_titles": 0}
+    assert out["written"] == {"documents": 4, "documents_not_in_catalogue": 1, "appearances": 4,
+                              "report_numbers": 2, "pages": 3, "titles": 4}
+
+
+def test_malformed_catalogue_line_fails_and_keeps_old_index(tmp_path):
+    index = tmp_path / "i.sqlite"
+    build_index.build(_root(tmp_path), index)
+    before = index.read_bytes()
+    with pytest.raises(build_index.BuildError, match="catalogue line 7"):
+        build_index.build(_root(tmp_path / "b", extra_catalogue='{"meeting_id": "m4"\n'), index)
+    assert index.read_bytes() == before
+    assert list(tmp_path.glob(".index-*")) == []
+
+
+def test_missing_text_fails(tmp_path):
+    root = _root(tmp_path)
+    (root / "text" / "1.txt").unlink()
+    with pytest.raises(build_index.BuildError, match="1: manifest scanned=0 but no text/1.txt"):
+        build_index.build(root, tmp_path / "i.sqlite")
+
+
+def test_text_without_page_markers_fails(tmp_path):
+    root = _root(tmp_path)
+    (root / "text" / "9.txt").write_text("no markers")
+    with pytest.raises(build_index.BuildError, match="9: text/9.txt has no"):
+        build_index.build(root, tmp_path / "i.sqlite")
+
+
+def test_phrase_finds_page_and_meetings(tmp_path):
+    index = tmp_path / "i.sqlite"
+    build_index.build(_root(tmp_path), index)
+    out = search.search(_db(index), '"lower of the two rates"', 10, False)
+    assert [(h["document_id"], h["page"]) for h in out["hits"]] == [("1", 1)]
+    assert [m["meeting"] for m in out["hits"][0]["meetings"]] == ["Executive Committee", "City Council"]
+
+
+def test_phrase_matches_one_word_per_line_text(tmp_path):
+    index = tmp_path / "i.sqlite"
+    build_index.build(_root(tmp_path), index)
+    out = search.search(_db(index), '"negotiation commitment"', 10, False)
+    assert [h["document_id"] for h in out["hits"]] == ["9"]
+
+
+def test_title_match_without_text_is_listed_with_status(tmp_path):
+    index = tmp_path / "i.sqlite"
+    build_index.build(_root(tmp_path), index)
+    out = search.search(_db(index), "leduc", 10, False)
+    assert out["hits"] == []
+    assert sorted((t["document_id"], t["status"]) for t in out["title_only"]) == [
+        ("1", "text"), ("2", "scan"), ("3", "not_acquired")]
+    assert out["title_only_total"] == 3
+
+
+def test_limit_cuts_lists_but_not_totals(tmp_path):
+    index = tmp_path / "i.sqlite"
+    build_index.build(_root(tmp_path), index)
+    out = search.search(_db(index), "leduc", 1, False)
+    assert len(out["title_only"]) == 1 and out["title_only_total"] == 3
+
+
+def test_unparseable_query_is_retried_quoted(tmp_path):
+    index = tmp_path / "i.sqlite"
+    build_index.build(_root(tmp_path), index)
+    out = search.search(_db(index), "forgiveness-of", 10, False)
+    assert out["query_mode"] == "quoted"
+    assert [(h["document_id"], h["page"]) for h in out["hits"]] == [("1", 2)]
+
+
+def test_report_lookup_normalises(tmp_path):
+    index = tmp_path / "i.sqlite"
+    root = _root(tmp_path)
+    build_index.build(root, index)
+    assert [d["document_id"] for d in search.lookup_report(_db(index), "cr6605", root)["documents"]] == ["3"]
+    assert [d["document_id"] for d in search.lookup_report(_db(index), "FCS_00406", root)["documents"]] == ["1"]
+
+
+def test_id_lookup_reports_scan_and_outside_catalogue(tmp_path):
+    index = tmp_path / "i.sqlite"
+    root = _root(tmp_path)
+    build_index.build(root, index)
+    db = _db(index)
+    assert search.lookup_id(db, "2", root)["status"] == "scan"
+    assert search.lookup_id(db, "2", root)["text_path"] is None
+    nine = search.lookup_id(db, "9", root)
+    assert (nine["status"], nine["in_catalogue"]) == ("text", 0)
+    assert search.lookup_id(db, "404", root) == {"id": "404", "found": False}
+
+
+def test_stale_index_is_rebuilt(tmp_path):
+    index = tmp_path / "i.sqlite"
+    root = _root(tmp_path)
+    assert search.ensure_index(root, index) is True
+    assert search.ensure_index(root, index) is False
+    t = root / "text" / "1.txt"
+    t.write_text(t.read_text() + "=== page 3 ===\nmill rate\n")
+    later = index.stat().st_mtime + 5
+    os.utime(t, (later, later))
+    assert search.ensure_index(root, index) is True
+    assert [h["page"] for h in search.search(_db(index), '"mill rate"', 10, False)["hits"]] == [3]
+
+
+def test_cli_prints_one_json_object(tmp_path, capsys):
+    root = _root(tmp_path)
+    assert search.main(["--root", str(root), "--index", str(tmp_path / "i.sqlite"), "leduc"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["index_rebuilt_now"] is True and out["title_only_total"] == 3
+
+
+def test_cli_without_data_reports_failure(tmp_path, capsys):
+    assert search.main(["--root", str(tmp_path / "none"), "--index", str(tmp_path / "i.sqlite"), "x"]) == 1
+    assert "index build failed" in capsys.readouterr().out
+
+
+# --- known answers on the real data (the private repo; never in CI) ---
+
+real = pytest.mark.skipif(not (REAL / "manifest.csv").exists(), reason="private repo not cloned")
+
+
+@pytest.fixture(scope="module")
+def real_db(tmp_path_factory):
+    index = tmp_path_factory.mktemp("real") / "index.sqlite"
+    build_index.build(REAL, index)
+    return sqlite3.connect(index)
+
+
+@real
+def test_real_counts_match_an_independent_count(real_db):
+    ids, pairs = set(), set()
+    for line in (REAL / build_index.CATALOGUE).read_text(encoding="utf-8").splitlines():
+        d = json.loads(line)
+        if d["document_id"]:
+            ids.add(d["document_id"])
+            pairs.add((d["document_id"], d["meeting_id"]))
+    with (REAL / "manifest.csv").open(newline="", encoding="utf-8") as f:
+        manifest = list(csv.DictReader(f))
+    pages = sum(int(r["pages"]) for r in manifest if r["scanned"] == "0")
+    q = lambda sql: real_db.execute(sql).fetchone()[0]  # noqa: E731
+    assert q("SELECT count(*) FROM documents") == len(ids | {r["document_id"] for r in manifest})
+    assert q("SELECT count(*) FROM appearances") == len(pairs)
+    assert q("SELECT count(*) FROM pages_fts") == pages
+
+
+@real
+def test_real_phrase_from_130904_page_1(real_db):
+    out = search.search(real_db, '"considerations to approve forgiveness of taxes"', 10, False)
+    assert ("130904", 1) in [(h["document_id"], h["page"]) for h in out["hits"]]
+
+
+@real
+def test_real_one_word_per_line_phrase_finds_9778(real_db):
+    out = search.search(real_db, '"Negotiation Commitments"', 10, False)
+    assert "9778" in [h["document_id"] for h in out["hits"]]
+
+
+@real
+def test_real_scan_and_report_and_outside_catalogue(real_db):
+    assert search.lookup_id(real_db, "295439", REAL)["status"] == "scan"
+    assert "130904" in [d["document_id"] for d in search.lookup_report(real_db, "FCS00406", REAL)["documents"]]
+    assert search.lookup_id(real_db, "42331", REAL)["in_catalogue"] == 0

@@ -33,9 +33,7 @@ import sys
 from pathlib import Path
 
 # id -> (rule, why). Each is a TODO.md item; remove the entry when it is fixed.
-KNOWN = {
-    "9739": ("scan", "13 scanned pages with stamped headers; src/check_pdf.py says scanned=0 (TODO.md: scan detection)"),
-}
+KNOWN: dict[str, tuple[str, str]] = {}
 
 ROW = re.compile(r"^\| (\d+) \|.*\| ([^|]*) \|$")
 

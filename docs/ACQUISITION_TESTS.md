@@ -159,11 +159,26 @@ written, then writes into the private repo (`data/raw/private/`):
 - a `manifest.csv` row: document_id, title, sha256, bytes, pages,
   text_bytes, scanned, word_per_line, route, obtained, ingested.
   `word_per_line=1` means the text came out with a space-only line after
-  every word: kept, but phrase search fails on it until re-extracted. A
-  manifest with a different header is refused, not appended to;
+  every word and the repair below did not fix it: kept, but grep and reading
+  fail on it (FTS5 phrase search still matches). A manifest with a different
+  header is refused, not appended to;
 - `pdfs/<id>.pdf`, a copy kept for re-extraction (better extraction, OCR)
   without re-fetching. `pdfs/` is gitignored in the private repo: never
   committed, and not backed up off the laptop.
+
+**One word per line (cause found 2026-11-28).** Some PDFs (4 of 17 with text:
+286947, 295437 and 9778 from Google Docs' Skia renderer, 78486 from iText)
+draw every word and every space glyph in its own `BT`/`ET` block, each
+restarting from a flipped text matrix (`1 0 0 -1 … Tm`). pypdf's plain mode
+starts a line at each block, so every space comes out as a line holding one
+space. For a file the detector flags, the ingest joins each "newline, space,
+newline" back into a space, page by page before the page markers go in; the
+words and their order are unchanged (checked on all 4). It is only applied
+to flagged files, because in good files (42331, 16753, 4785) the same
+space-only line is a real paragraph break. Rejected: pypdf's layout mode. It
+fixes the Skia files, but on 78486 it interleaves two columns and moves the
+page headers, and on good files it drops up to 9% of the words (236515,
+4785) and rotated text.
 
 The id is passed by hand because the browser names the file by title. The
 same id with the same sha256 is a no-op; with a different sha256 it is

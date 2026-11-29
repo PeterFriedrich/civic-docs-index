@@ -79,16 +79,40 @@ def test_non_numeric_id_rejected(tmp_path):
 WORD_PER_LINE = "THE\n \nCITY\n \nOF\n \nEDMONTON\n \n \nBYLAW\n \n21442\n \n"
 
 
-def test_word_per_line_text_is_kept_and_flagged(tmp_path, monkeypatch, capsys):
+def test_word_per_line_text_is_rejoined_with_words_intact(tmp_path, monkeypatch, capsys):
     import pypdf
 
     monkeypatch.setattr(pypdf.PageObject, "extract_text", lambda self, *a, **k: WORD_PER_LINE * 4)  # long enough not to be a thin page
     rc, root = run(tmp_path, make_pdf(["alpha"]))
     assert rc == 0
+    assert '"word_per_line": false' in capsys.readouterr().out
+    text = (root / "text" / "101.txt").read_text()
+    assert text.startswith("=== page 1 ===\nTHE CITY OF EDMONTON")
+    assert text.split()[4:] == (WORD_PER_LINE * 4).split()  # past the 4-token page marker
+    [row] = manifest(root)
+    assert row["word_per_line"] == "0"
+
+
+def test_text_still_word_per_line_after_the_join_is_kept_and_flagged(tmp_path, monkeypatch, capsys):
+    import pypdf
+
+    other_shape = WORD_PER_LINE.replace("\n \n", "\n  \n")  # a variant the join does not cover
+    monkeypatch.setattr(pypdf.PageObject, "extract_text", lambda self, *a, **k: other_shape * 4)
+    rc, root = run(tmp_path, make_pdf(["alpha"]))
+    assert rc == 0
     assert '"word_per_line": true' in capsys.readouterr().out
-    assert (root / "text" / "101.txt").read_text().startswith("=== page 1 ===\nTHE\n \nCITY")
     [row] = manifest(root)
     assert row["word_per_line"] == "1"
+
+
+def test_space_only_paragraph_breaks_in_a_good_file_are_kept(tmp_path, monkeypatch):
+    import pypdf
+
+    page = "Costs and Revenues\nfor New Areas\n \nRecommendation:\n" + "Council approves the report as written.\n" * 4
+    monkeypatch.setattr(pypdf.PageObject, "extract_text", lambda self, *a, **k: page)
+    rc, root = run(tmp_path, make_pdf(["alpha"]))
+    assert rc == 0
+    assert "New Areas\n \nRecommendation:" in (root / "text" / "101.txt").read_text()
 
 
 def test_one_cell_per_line_table_is_not_word_per_line():

@@ -13,9 +13,9 @@ The id is passed in because the browser saves under the attachment title, so it
 cannot be read from the file name. A file that fails src/check_pdf is refused
 and nothing is written. A scanned file still gets its manifest row (scanned=1),
 so it is flagged, not dropped. Re-ingesting an id with the same sha256 is a
-no-op; with a different sha256 it is refused. Text that came out one word per
-line (word_per_line=1) is kept but flagged: phrase search fails on it, and the
-fix is a re-extraction from the kept PDF. A manifest whose header is not FIELDS
+no-op; with a different sha256 it is refused. Text that comes out one word per
+line is repaired (see _join_split_words); if it still is, it is kept but flagged
+(word_per_line=1). A manifest whose header is not FIELDS
 is refused rather than appended to with misaligned columns.
 
 --recheck re-runs the check and extraction on every kept pdfs/<id>.pdf after a
@@ -46,11 +46,24 @@ WORD_PER_LINE_RATIO = 0.5
 
 
 def word_per_line(text: str) -> bool:
-    """True when pypdf put a space-only line between every word (seen 2026-11-25, cause unknown)."""
+    """True when pypdf put a space-only line between every word (seen 2026-11-25)."""
     lines = text.splitlines()
     spaces = sum(1 for line in lines if line and not line.strip())
     words = sum(1 for line in lines if line.strip())
     return words > 0 and spaces / words >= WORD_PER_LINE_RATIO
+
+
+def _join_split_words(page: str) -> str:
+    """Rejoin a page whose words pypdf split onto lines of their own.
+
+    Some renderers (Google Docs' Skia; an iText file too) draw every word and every
+    space glyph in its own BT/ET block, each restarting from a flipped matrix, and
+    pypdf's plain mode starts a line at each. A space then extracts as a line holding
+    one space. Joining those back keeps plain mode's word order; layout mode was
+    tried and drops or reorders text on 78486 and the good files (2026-11-28).
+    Only for flagged files: in good ones the same line is a real paragraph break.
+    """
+    return page.replace("\n \n", " ")
 
 
 def _read_manifest(path: Path) -> list[dict]:
@@ -69,6 +82,8 @@ def _extract(file: Path, doc_id: str, root: Path, result: dict) -> dict:
         txt.unlink(missing_ok=True)
     else:
         pages = [p.extract_text() or "" for p in PdfReader(file).pages]
+        if word_per_line("\n".join(pages)):
+            pages = [_join_split_words(t) for t in pages]
         text = "".join(f"=== page {i} ===\n{t.rstrip()}\n\n" for i, t in enumerate(pages, 1))
         wpl = word_per_line(text)
         txt.parent.mkdir(parents=True, exist_ok=True)

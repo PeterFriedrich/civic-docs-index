@@ -13,7 +13,10 @@ each word quoted, and the output says so in "query_mode".
 
 A document with no text is reported with its status ("scan" or "not_acquired"),
 never left out: title matches without a text hit go in "title_only". Totals are
-given alongside the limited lists, so a cut list is visibly cut.
+given alongside the limited lists, so a cut list is visibly cut. Text read by OCR
+has status "ocr", and every result carries "ocr_confirmed": null until the owner
+has checked that text against the PDF, then the check's date. Check the numbers
+you use from an unconfirmed OCR document against the PDF, or ask for a confirm.
 
 The index is rebuilt first when any input is newer than it (src/build_index.py).
 Schema and reasons: docs/SPEC_search.md.
@@ -51,11 +54,11 @@ def _meetings(db, doc_id: str) -> list[dict]:
 
 
 def _doc(db, doc_id: str) -> dict | None:
-    row = db.execute("SELECT document_id, title, status, pages, word_per_line, in_catalogue FROM documents "
+    row = db.execute("SELECT document_id, title, status, pages, word_per_line, in_catalogue, ocr_confirmed FROM documents "
                      "WHERE document_id=?", (doc_id,)).fetchone()
     if row is None:
         return None
-    keys = ["document_id", "title", "status", "pages", "word_per_line", "in_catalogue"]
+    keys = ["document_id", "title", "status", "pages", "word_per_line", "in_catalogue", "ocr_confirmed"]
     return dict(zip(keys, row))
 
 
@@ -90,7 +93,7 @@ def search(db, query: str, limit: int, titles_only: bool) -> dict:
             d = _doc(db, doc_id)
             out["hits"].append({"document_id": doc_id, "title": d["title"], "source": "text", "page": int(page),
                                 "snippet": " ".join(snip.split()), "rank": round(rank, 3), "status": d["status"],
-                                "meetings": _meetings(db, doc_id)})
+                                "ocr_confirmed": d["ocr_confirmed"], "meetings": _meetings(db, doc_id)})
     rows, mode = _match(db, "SELECT document_id FROM titles_fts WHERE titles_fts MATCH ? ORDER BY bm25(titles_fts)",
                         query, ())
     # "fts5" only when both searches ran the query as written.
@@ -102,7 +105,7 @@ def search(db, query: str, limit: int, titles_only: bool) -> dict:
     for doc_id in title_only[:limit]:
         d = _doc(db, doc_id)
         out["title_only"].append({"document_id": doc_id, "title": d["title"], "status": d["status"],
-                                  "meetings": _meetings(db, doc_id)})
+                                  "ocr_confirmed": d["ocr_confirmed"], "meetings": _meetings(db, doc_id)})
     return out
 
 
@@ -114,7 +117,7 @@ def lookup_id(db, doc_id: str, root: Path) -> dict:
     d["meetings"] = _meetings(db, doc_id)
     d["report_numbers"] = [r for (r,) in db.execute(
         "SELECT report FROM report_numbers WHERE document_id=? ORDER BY report", (doc_id,))]
-    d["text_path"] = str(root / TEXT_DIR / f"{doc_id}.txt") if d["status"] == "text" else None
+    d["text_path"] = str(root / TEXT_DIR / f"{doc_id}.txt") if d["status"] in ("text", "ocr") else None
     return d
 
 

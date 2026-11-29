@@ -9,7 +9,7 @@ import pytest
 
 from src import build_index, search
 
-FIELDS = "document_id,title,sha256,bytes,pages,text_bytes,scanned,word_per_line,route,obtained,ingested\n"
+FIELDS = "document_id,title,sha256,bytes,pages,text_bytes,scanned,word_per_line,route,obtained,ingested,text_source,ocr_confirmed\n"
 REAL = build_index.ROOT
 
 
@@ -29,7 +29,7 @@ def _root(tmp_path, extra_catalogue=""):
         + _line("3", "CR_6605 Leduc annexation update")
         + _line(None, None, meeting="m3")
         + extra_catalogue)
-    (root / "manifest.csv").write_text(FIELDS + "1,T1,s,1,2,1,0,0,C,d,d\n2,T2,s,1,1,0,1,0,C,d,d\n9,Outside the catalogue,s,1,1,1,0,1,C,d,d\n")
+    (root / "manifest.csv").write_text(FIELDS + "1,T1,s,1,2,1,0,0,C,d,d,pdf,\n2,T2,s,1,1,0,1,0,C,d,d,none,\n9,Outside the catalogue,s,1,1,1,0,1,C,d,d,pdf,\n")
     (root / "text" / "1.txt").write_text("=== page 1 ===\nthe lower of the two rates\n\n=== page 2 ===\nforgiveness of taxes\n")
     (root / "text" / "9.txt").write_text("=== page 1 ===\n" + "".join(f"{w}\n \n" for w in "Negotiation Commitments for annexed land".split()))
     return root
@@ -61,7 +61,7 @@ def test_malformed_catalogue_line_fails_and_keeps_old_index(tmp_path):
 def test_missing_text_fails(tmp_path):
     root = _root(tmp_path)
     (root / "text" / "1.txt").unlink()
-    with pytest.raises(build_index.BuildError, match="1: manifest scanned=0 but no text/1.txt"):
+    with pytest.raises(build_index.BuildError, match="1: manifest text_source=pdf but no text/1.txt"):
         build_index.build(root, tmp_path / "i.sqlite")
 
 
@@ -262,7 +262,7 @@ def test_real_counts_match_an_independent_count(real_db):
             pairs.add((d["document_id"], d["meeting_id"]))
     with (REAL / "manifest.csv").open(newline="", encoding="utf-8") as f:
         manifest = list(csv.DictReader(f))
-    pages = sum(int(r["pages"]) for r in manifest if r["scanned"] == "0")
+    pages = sum(int(r["pages"]) for r in manifest if r["text_source"] != "none")
     q = lambda sql: real_db.execute(sql).fetchone()[0]  # noqa: E731
     assert q("SELECT count(*) FROM documents") == len(ids | {r["document_id"] for r in manifest})
     assert q("SELECT count(*) FROM appearances") == len(pairs)
@@ -283,6 +283,60 @@ def test_real_one_word_per_line_phrase_finds_9778(real_db):
 
 @real
 def test_real_scan_and_report_and_outside_catalogue(real_db):
-    assert search.lookup_id(real_db, "295439", REAL)["status"] == "scan"
+    d = search.lookup_id(real_db, "295439", REAL)
+    assert (d["status"], d["ocr_confirmed"]) == ("ocr", None) and d["text_path"]
     assert "130904" in [d["document_id"] for d in search.lookup_report(real_db, "FCS00406", REAL)["documents"]]
     assert search.lookup_id(real_db, "42331", REAL)["in_catalogue"] == 0
+
+
+def _with_ocr_doc(tmp_path, confirmed=""):
+    root = _root(tmp_path)
+    with (root / "manifest.csv").open("a") as f:
+        f.write(f"4,Scanned bylaw,s,1,1,0,1,0,C,d,d,ocr,{confirmed}\n")
+    (root / "text" / "4.txt").write_text("=== page 1 ===\nthe mill rate schedule\n")
+    index = tmp_path / "i.sqlite"
+    build_index.build(root, index)
+    return root, _db(index)
+
+
+def test_ocr_text_is_searchable_and_marked_unconfirmed(tmp_path):
+    root, db = _with_ocr_doc(tmp_path)
+    [hit] = search.search(db, '"mill rate"', 10, False)["hits"]
+    assert (hit["document_id"], hit["status"], hit["ocr_confirmed"]) == ("4", "ocr", None)
+    d = search.lookup_id(db, "4", root)
+    assert (d["status"], d["ocr_confirmed"]) == ("ocr", None) and d["text_path"].endswith("4.txt")
+    assert search.search(db, '"lower of"', 10, False)["hits"][0]["ocr_confirmed"] is None  # every hit carries it
+
+
+def test_confirmed_ocr_carries_its_date(tmp_path):
+    root, db = _with_ocr_doc(tmp_path, confirmed="2026-11-28")
+    assert search.search(db, '"mill rate"', 10, False)["hits"][0]["ocr_confirmed"] == "2026-11-28"
+
+
+@pytest.mark.parametrize("row, why", [
+    ("4,T,s,1,1,0,1,0,C,d,d,pdf,\n", "a scan cannot have a text layer source"),
+    ("4,T,s,1,1,0,0,0,C,d,d,ocr,\n", "a text-layer file is not OCR"),
+    ("4,T,s,1,1,0,0,0,C,d,d,pdf,2026-11-28\n", "only OCR text is confirmed"),
+    ("4,T,s,1,1,0,1,0,C,d,d,,\n", "text_source is required"),
+])
+def test_inconsistent_text_source_fails_the_build(tmp_path, row, why):
+    root = _root(tmp_path)
+    with (root / "manifest.csv").open("a") as f:
+        f.write(row)
+    (root / "text" / "4.txt").write_text("=== page 1 ===\nx\n")
+    with pytest.raises(build_index.BuildError, match="bad text_source/ocr_confirmed for 4"):
+        build_index.build(root, tmp_path / "i.sqlite")
+
+
+def test_previous_manifest_header_fails_the_build_with_the_fix(tmp_path):
+    root = _root(tmp_path)
+    old = FIELDS.replace(",text_source,ocr_confirmed", "")
+    (root / "manifest.csv").write_text(old + "1,T1,s,1,2,1,0,0,C,d,d\n")
+    with pytest.raises(build_index.BuildError, match="run python -m src.ingest_pdf --recheck"):
+        build_index.build(root, tmp_path / "i.sqlite")
+
+
+def test_title_only_ocr_result_carries_ocr_confirmed(tmp_path):
+    root, db = _with_ocr_doc(tmp_path, confirmed="2026-11-28")
+    [d] = [t for t in search.search(db, "scanned", 10, False)["title_only"] if t["document_id"] == "4"]
+    assert (d["status"], d["ocr_confirmed"]) == ("ocr", "2026-11-28")

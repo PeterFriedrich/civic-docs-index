@@ -3,11 +3,20 @@
     python -m src.ingest_pdf FILE --id DOCUMENT_ID [--title T] [--route C] [--obtained YYYY-MM-DD]
                              [--root data/raw/private]
     python -m src.ingest_pdf --recheck [--root data/raw/private]
+    python -m src.ingest_pdf --confirm-ocr DOCUMENT_ID [--root data/raw/private]
 
 Writes, under --root:
   pdfs/<id>.pdf     a copy of the file (gitignored in the private repo; kept for re-extraction)
-  text/<id>.txt     extracted text, one "=== page N ===" block per page (not written for a scan)
+  text/<id>.txt     extracted text, one "=== page N ===" block per page; for a scan,
+                    OCR text (src/ocr_pdf.py) when tesseract is installed, else none
   manifest.csv      one row per document
+
+text_source says where the text came from: pdf (the text layer), ocr, or none
+(a scan with no OCR yet). ocr_confirmed is empty until the owner has checked an
+OCR text against its PDF; it holds that check's date, and the check itself is a
+row in ocr_checks.md under --root (what was compared, what was wrong).
+--confirm-ocr copies the newest ocr_checks.md date for the id into the manifest,
+so a confirmation cannot exist without its log row.
 
 The id is passed in because the browser saves under the attachment title, so it
 cannot be read from the file name. A file that fails src/check_pdf is refused
@@ -22,8 +31,12 @@ is refused rather than appended to with misaligned columns.
 change to either: it rewrites the derived columns (pages, text_bytes, scanned,
 word_per_line) and text/<id>.txt, deleting the text of a row that is now a scan.
 Title, route and dates stay. A row with no kept PDF, or whose PDF no longer
-matches its sha256, is reported and left as it is. One JSON line per changed or
-skipped row.
+matches its sha256, is reported and left as it is; so is an OCR row when
+tesseract is missing, rather than losing its text. If an OCR text changes, its
+ocr_confirmed is cleared: the check was of the old text. One JSON line per
+changed or skipped row. A manifest with the previous header (before
+text_source and ocr_confirmed) is upgraded by --recheck: text_source from
+scanned, ocr_confirmed empty.
 
 Exit codes: 0 ingested or already present; 1 refused (2 is argparse's).
 """
@@ -31,15 +44,20 @@ import argparse
 import csv
 import datetime
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
 
 from pypdf import PdfReader
 
+from src import ocr_pdf
 from src.check_pdf import check
 
-FIELDS = ["document_id", "title", "sha256", "bytes", "pages", "text_bytes", "scanned", "word_per_line", "route", "obtained", "ingested"]
+FIELDS = ["document_id", "title", "sha256", "bytes", "pages", "text_bytes", "scanned", "word_per_line", "route", "obtained",
+          "ingested", "text_source", "ocr_confirmed"]
+PREVIOUS_FIELDS = FIELDS[:-2]  # before 2026-11-28; --recheck upgrades it
+OCR_CHECKS = "ocr_checks.md"
 
 # Space-only lines per line of text: 1.05 and 1.09 on 286947 and 295437, at most 0.15 on the 4 good files.
 WORD_PER_LINE_RATIO = 0.5
@@ -78,26 +96,35 @@ def _extract(file: Path, doc_id: str, root: Path, result: dict) -> dict:
     scanned = result["status"] != "ok"
     txt = root / "text" / f"{doc_id}.txt"
     wpl = False
-    if scanned:
+    if scanned and not ocr_pdf.available():
         txt.unlink(missing_ok=True)
+        source = "none"
     else:
-        pages = [p.extract_text() or "" for p in PdfReader(file).pages]
-        if word_per_line("\n".join(pages)):
-            pages = [_join_split_words(t) for t in pages]
+        if scanned:
+            pages, source = ocr_pdf.ocr(file), "ocr"
+        else:
+            pages, source = [p.extract_text() or "" for p in PdfReader(file).pages], "pdf"
+            if word_per_line("\n".join(pages)):
+                pages = [_join_split_words(t) for t in pages]
         text = "".join(f"=== page {i} ===\n{t.rstrip()}\n\n" for i, t in enumerate(pages, 1))
         wpl = word_per_line(text)
         txt.parent.mkdir(parents=True, exist_ok=True)
         txt.write_text(text, encoding="utf-8")
-    return {"pages": result["pages"], "text_bytes": result["text_bytes"], "scanned": int(scanned), "word_per_line": int(wpl)}
+    return {"pages": result["pages"], "text_bytes": result["text_bytes"], "scanned": int(scanned), "word_per_line": int(wpl),
+            "text_source": source}
 
 
 def recheck(root: Path) -> list[dict]:
     manifest = root / "manifest.csv"
     with manifest.open(newline="", encoding="utf-8") as f:
         header = next(csv.reader(f), [])
-    if header != FIELDS:
+    if header not in (FIELDS, PREVIOUS_FIELDS):
         return [{"status": "refused", "reason": [f"manifest header is {header}, expected {FIELDS}"]}]
     rows, report = _read_manifest(manifest), []
+    if header == PREVIOUS_FIELDS:
+        for row in rows:
+            row["text_source"], row["ocr_confirmed"] = ("none" if row["scanned"] == "1" else "pdf"), ""
+        report.append({"status": "upgraded", "reason": ["manifest gained text_source and ocr_confirmed"]})
     for row in rows:
         pdf = root / "pdfs" / f"{row['document_id']}.pdf"
         if not pdf.exists():
@@ -108,7 +135,15 @@ def recheck(root: Path) -> list[dict]:
             why = result["failures"] or [f"kept PDF sha256 {result['sha256'][:12]} is not the manifest's {row['sha256'][:12]}"]
             report.append({"document_id": row["document_id"], "status": "skipped", "reason": why})
             continue
+        if row["text_source"] == "ocr" and not ocr_pdf.available():
+            report.append({"document_id": row["document_id"], "status": "skipped",
+                           "reason": ["OCR text kept: pdftoppm or tesseract is not installed here"]})
+            continue
+        txt = root / "text" / f"{row['document_id']}.txt"
+        before = txt.read_text(encoding="utf-8") if txt.exists() else None
         new = {k: str(v) for k, v in _extract(pdf, row["document_id"], root, result).items()}
+        if row["ocr_confirmed"] and (new["text_source"] != "ocr" or txt.read_text(encoding="utf-8") != before):
+            new["ocr_confirmed"] = ""
         changed = {k: [row[k], v] for k, v in new.items() if row[k] != v}
         if changed:
             row.update(new)
@@ -130,7 +165,10 @@ def ingest(file: Path, doc_id: str, root: Path, title: str, route: str, obtained
         with manifest.open(newline="", encoding="utf-8") as f:
             header = next(csv.reader(f), [])
         if header != FIELDS:
-            return {"document_id": doc_id, "status": "refused", "reason": [f"manifest header is {header}, expected {FIELDS}"]}
+            why = f"manifest header is {header}, expected {FIELDS}"
+            if header == PREVIOUS_FIELDS:
+                why += "; run --recheck once to upgrade it"
+            return {"document_id": doc_id, "status": "refused", "reason": [why]}
     rows = _read_manifest(manifest)
     prior = [r for r in rows if r["document_id"] == doc_id]
     if prior:
@@ -153,6 +191,7 @@ def ingest(file: Path, doc_id: str, root: Path, title: str, route: str, obtained
         "route": route,
         "obtained": obtained,
         "ingested": today,
+        "ocr_confirmed": "",
     }
     scanned, wpl = bool(row["scanned"]), bool(row["word_per_line"])
     new = not manifest.exists()
@@ -161,7 +200,37 @@ def ingest(file: Path, doc_id: str, root: Path, title: str, route: str, obtained
         if new:
             w.writeheader()
         w.writerow(row)
-    return {"document_id": doc_id, "status": "ingested", "scanned": bool(scanned), "word_per_line": wpl, "pages": result["pages"]}
+    return {"document_id": doc_id, "status": "ingested", "scanned": bool(scanned), "word_per_line": wpl,
+            "text_source": row["text_source"], "pages": result["pages"]}
+
+
+def ocr_check_dates(md: str) -> dict[str, list[str]]:
+    """id -> dates of its rows in ocr_checks.md (table rows "| <id> | YYYY-MM-DD | ...")."""
+    dates: dict[str, list[str]] = {}
+    for line in md.splitlines():
+        m = re.match(r"^\| (\d+) \| (\d{4}-\d{2}-\d{2}) \|", line.strip())
+        if m:
+            dates.setdefault(m.group(1), []).append(m.group(2))
+    return dates
+
+
+def confirm_ocr(root: Path, doc_id: str) -> dict:
+    manifest = root / "manifest.csv"
+    rows = _read_manifest(manifest)
+    row = next((r for r in rows if r["document_id"] == doc_id), None)
+    if row is None or row.get("text_source") != "ocr":
+        return {"document_id": doc_id, "status": "refused", "reason": ["not an OCR document in manifest.csv"]}
+    log = root / OCR_CHECKS
+    dates = ocr_check_dates(log.read_text(encoding="utf-8")).get(doc_id) if log.exists() else None
+    if not dates:
+        return {"document_id": doc_id, "status": "refused",
+                "reason": [f"no row for {doc_id} in {OCR_CHECKS}: write what you compared there first"]}
+    row["ocr_confirmed"] = max(dates)
+    with manifest.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    return {"document_id": doc_id, "status": "confirmed", "ocr_confirmed": row["ocr_confirmed"]}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -169,12 +238,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("file", type=Path, nargs="?")
     ap.add_argument("--id", help="eSCRIBE DocumentId")
     ap.add_argument("--recheck", action="store_true", help="re-check every kept PDF and update its manifest row")
+    ap.add_argument("--confirm-ocr", metavar="ID", help=f"record the owner's check of an OCR text (needs its {OCR_CHECKS} row)")
     ap.add_argument("--title", help="attachment title (default: the file name without .pdf)")
     ap.add_argument("--route", default="C", help="acquisition route, docs/ACQUISITION_TESTS.md")
     today = datetime.date.today().isoformat()
     ap.add_argument("--obtained", default=today, help="date the file was downloaded")
     ap.add_argument("--root", type=Path, default=Path("data/raw/private"))
     args = ap.parse_args(argv)
+    if args.confirm_ocr:
+        out = confirm_ocr(args.root, args.confirm_ocr)
+        print(json.dumps(out))
+        return 1 if out["status"] == "refused" else 0
     if args.recheck:
         if args.file or args.id:
             ap.error("--recheck takes no FILE or --id")

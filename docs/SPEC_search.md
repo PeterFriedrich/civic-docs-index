@@ -37,8 +37,11 @@ meetings and documents separate so the crawler only adds rows.
 
 ## Index: `data/processed/index.sqlite` (gitignored, derived)
 
-- `documents(document_id PK, title, status, pages, word_per_line, in_catalogue)`
-  - `status` is one of `text`, `scan` or `not_acquired`, from the manifest.
+- `documents(document_id PK, title, status, pages, word_per_line, in_catalogue, ocr_confirmed)`
+  - `status` is one of `text`, `ocr`, `scan` or `not_acquired`, from the
+    manifest's `text_source` (`pdf`, `ocr`, `none`; 2026-11-28).
+  - `ocr_confirmed` is null until the owner has checked an OCR text against its
+    PDF, then that check's date (`docs/WANTED.md` §"confirm requested").
   - Every catalogue id gets a row. 5 of the 19 manifest documents are not in the
     2017–2025 catalogue (the 2026 ones and the 2011 report 42331). They get a
     row with `in_catalogue=0`, so they are flagged, not dropped.
@@ -107,14 +110,17 @@ The output is a single JSON object:
 {"query": "...", "index_built": "2026-11-28T10:00:00",
  "hits": [{"document_id": "130904", "title": "...", "source": "text", "page": 1,
            "snippet": "... [lower] of the two [rates] ...", "rank": -7.2,
-           "status": "text", "meetings": [{"meeting_id": "...", "date": "2022/02/22", "meeting": "City Council"}]}],
+           "status": "text", "ocr_confirmed": null, "meetings": [{"meeting_id": "...", "date": "2022/02/22", "meeting": "City Council"}]}],
  "title_only": [{"document_id": "9739", "title": "...", "status": "scan"},
                 {"document_id": "<id>", "title": "...", "status": "not_acquired"}]}
 ```
 
 - Hits from text come first, ranked by `bm25`.
 - `title_only` lists documents whose title matched but whose text didn't, with
-  their status. `text_hits_total` and `title_only_total` give the uncut counts,
+  their status.
+- Every hit and title-only entry carries `ocr_confirmed`. A hit with `status:
+  ocr` and `ocr_confirmed: null` is unchecked OCR: check the numbers you use
+  against the PDF, or ask for a confirm. `text_hits_total` and `title_only_total` give the uncut counts,
   so a list cut by `--limit` is visibly cut.
 - The query is FTS5 syntax. One FTS5 can't parse, such as `off-highway`, is
   retried with each word quoted, and `query_mode` says `quoted` if either the
@@ -139,7 +145,7 @@ The output is a single JSON object:
 - **Known answers on real data** (skip without the private repo):
   - a phrase from `text/130904.txt` page 1 finds 130904 page 1;
   - the phrase "Negotiation Commitments" finds 9778, a one-word-per-line file;
-  - `--id 295439` reports `scan`;
+  - `--id 295439` reports `ocr`, `ocr_confirmed` null, with a text path;
   - `--report FCS00406` returns 130904;
   - an acquired id outside the catalogue (42331) is returned with
     `in_catalogue=0`.
@@ -154,7 +160,8 @@ The output is a single JSON object:
   are the next step, per the 2026-11-27 row.
 - Minutes text, agenda items and pre-2017 meetings, which wait on the crawler.
 - Embeddings and semantic search (`docs/SCOPE.md`).
-- OCR. A scan is listed with `status: scan` until the OCR trial decides.
+- ~~OCR. A scan is listed with `status: scan` until the OCR trial decides.~~
+  Added 2026-11-28: OCR text is indexed with `status: ocr` (`docs/ACQUISITION_TESTS.md` §"OCR").
 
 ## Decisions (owner, 2026-11-28)
 

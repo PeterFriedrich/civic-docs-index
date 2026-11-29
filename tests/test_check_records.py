@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import check_records as cr  # noqa: E402
 
-FIELDS = "document_id,title,sha256,bytes,pages,text_bytes,scanned,word_per_line,route,obtained,ingested\n"
+FIELDS = "document_id,title,sha256,bytes,pages,text_bytes,scanned,word_per_line,route,obtained,ingested,text_source,ocr_confirmed\n"
 PDF = b"%PDF-1.4 fixture"
 SHA = hashlib.sha256(PDF).hexdigest()
 REAL_KNOWN = dict(cr.KNOWN)
@@ -26,10 +26,15 @@ GOOD = _wanted(("1", "fetched 2026-11-27, `text/1.txt`; told 2026-11-28"),
                ("3", "later"))
 
 
+def _row(i, scanned, source=None, confirmed=""):
+    source = source or ("pdf" if scanned == "0" else "none")
+    return f"{i},T,{SHA},1,1,1,{scanned},0,C,d,d,{source},{confirmed}\n"
+
+
 def _root(tmp_path, rows=(("1", "0"), ("2", "1")), texts=("1",), pdfs=None):
     root = tmp_path / "private"
     (root / "text").mkdir(parents=True)
-    (root / "manifest.csv").write_text(FIELDS + "".join(f"{i},T,{SHA},1,1,1,{s},0,C,d,d\n" for i, s in rows))
+    (root / "manifest.csv").write_text(FIELDS + "".join(_row(*r) for r in rows))
     for t in texts:
         (root / "text" / f"{t}.txt").write_text("=== page 1 ===\nx\n")
     if pdfs is not None:
@@ -50,12 +55,12 @@ def test_consistent_records_pass(tmp_path):
 
 def test_unscanned_row_without_text_fails(tmp_path):
     errors, _ = cr.check(_root(tmp_path, texts=()), GOOD)
-    assert errors == ["1: manifest scanned=0 but no text/1.txt"]
+    assert errors == ["1: manifest text_source=pdf but no text/1.txt"]
 
 
 def test_scanned_row_with_text_fails(tmp_path):
     errors, _ = cr.check(_root(tmp_path, texts=("1", "2")), GOOD)
-    assert errors == ["2: manifest scanned=1 but text/2.txt exists"]
+    assert errors == ["2: manifest text_source=none but text/2.txt exists"]
 
 
 def test_text_without_manifest_row_fails(tmp_path):
@@ -76,7 +81,7 @@ def test_ingested_but_still_later_fails(tmp_path):
 
 def test_scan_status_against_unscanned_manifest_fails(tmp_path):
     errors, _ = cr.check(_root(tmp_path, rows=(("1", "0"), ("2", "0")), texts=("1", "2")), GOOD)
-    assert errors == ["2: WANTED.md says scan, manifest says scanned=0"]
+    assert errors == ["2: WANTED.md says scan, manifest says text_source=pdf"]
 
 
 def test_fetched_status_must_name_its_text(tmp_path):
@@ -146,3 +151,65 @@ def test_real_records_agree(monkeypatch):
     monkeypatch.setattr(cr, "KNOWN", REAL_KNOWN)
     errors, _ = cr.check(root, wanted)
     assert errors == []
+
+
+OCR_WANTED = "| 1 | t | r | w | d | fetched 2026-11-24; text/1.txt; told 2026-11-25 |\n" \
+             "| 2 | t | r | w | d | fetched 2026-11-27, OCR text: text/2.txt; told 2026-11-28{extra} |\n"
+
+
+def _ocr_root(tmp_path, confirmed="", log=None):
+    root = _root(tmp_path, rows=(("1", "0"), ("2", "1", "ocr", confirmed)), texts=("1", "2"))
+    if log is not None:
+        (root / "ocr_checks.md").write_text(log)
+    return root
+
+
+def test_ocr_row_with_its_text_passes(tmp_path):
+    assert cr.check(_ocr_root(tmp_path), OCR_WANTED.format(extra="")) == ([], [])
+
+
+def test_ocr_row_without_text_fails(tmp_path):
+    root = _ocr_root(tmp_path)
+    (root / "text" / "2.txt").unlink()
+    assert cr.check(root, OCR_WANTED.format(extra=""))[0] == ["2: manifest text_source=ocr but no text/2.txt"]
+
+
+def test_text_source_disagreeing_with_scanned_fails(tmp_path):
+    root = _root(tmp_path, rows=(("1", "0", "ocr"), ("2", "1")))
+    assert cr.check(root, GOOD)[0] == ["1: manifest text_source=ocr but scanned=0"]
+
+
+def test_confirmation_without_its_log_row_fails(tmp_path):
+    root = _ocr_root(tmp_path, confirmed="2026-11-28")
+    assert cr.check(root, OCR_WANTED.format(extra=""))[0] == [
+        "2: ocr_confirmed=2026-11-28 is not the newest ocr_checks.md row for it (none)"]
+
+
+def test_confirmation_with_its_log_row_passes(tmp_path):
+    root = _ocr_root(tmp_path, confirmed="2026-11-28", log="| 2 | 2026-11-20 | p1 | - | r |\n| 2 | 2026-11-28 | p2 | - | r |\n")
+    assert cr.check(root, OCR_WANTED.format(extra="")) == ([], [])
+
+
+def test_confirmation_on_a_text_layer_row_fails(tmp_path):
+    root = _root(tmp_path, rows=(("1", "0", "pdf", "2026-11-28"), ("2", "1")))
+    assert cr.check(root, GOOD)[0] == ["1: ocr_confirmed=2026-11-28 on a text_source=pdf row"]
+
+
+def test_requested_confirm_is_a_warning_until_done(tmp_path):
+    errors, warnings = cr.check(_ocr_root(tmp_path), OCR_WANTED.format(extra="; confirm requested 2026-11-29"))
+    assert errors == [] and len(warnings) == 1 and "--confirm-ocr 2" in warnings[0]
+
+
+def test_done_confirm_must_be_written_into_wanted(tmp_path):
+    log = "| 2 | 2026-11-30 | p1 | - | r |\n"
+    root = _ocr_root(tmp_path, confirmed="2026-11-30", log=log)
+    errors, _ = cr.check(root, OCR_WANTED.format(extra="; confirm requested 2026-11-29"))
+    assert errors == ["2: OCR confirmed 2026-11-30 but WANTED.md doesn't say so "
+                      "(add 'confirmed 2026-11-30' and tell the requester)"]
+    assert cr.check(root, OCR_WANTED.format(extra="; confirm requested 2026-11-29, confirmed 2026-11-30")) == ([], [])
+
+
+def test_confirm_requested_for_a_text_layer_document_fails(tmp_path):
+    wanted = "| 1 | t | r | w | d | fetched 2026-11-24; text/1.txt; told 2026-11-25; confirm requested 2026-11-29 |\n"
+    errors, _ = cr.check(_root(tmp_path), wanted)
+    assert errors == ["1: WANTED.md asks for an OCR confirm, manifest says text_source=pdf"]

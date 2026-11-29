@@ -166,6 +166,18 @@ written, then writes into the private repo (`data/raw/private/`):
   without re-fetching. `pdfs/` is gitignored in the private repo: never
   committed, and not backed up off the laptop.
 
+**OCR (2026-11-28).** A scan's text comes from `src/ocr_pdf.py`: `pdftoppm`
+at 300 dpi greyscale, then `tesseract --psm 1` (English), one page at a time,
+laptop only. The manifest marks it `text_source=ocr`; `ocr_confirmed` stays
+empty until the owner checks it on request (`docs/WANTED.md` §"confirm
+requested"; the log is `ocr_checks.md` in the private repo). Trial, scored on
+295439 (11 pages) against its unsigned twin `text/295437.txt`: 96% of words
+matched in order, all 16 tax rates exact, 63 of 64 large amounts (the 64th
+split across two lines). `--psm 3` gave 85% and lost the two sideways rate
+schedules; `--psm 1` detects their orientation. 9739 (13 pages, no answer key)
+reads cleanly apart from stamps and signatures. About 5-7 s a page. Guard:
+`tests/test_ocr_pdf.py` re-scores pages 10-11 of 295439 on the laptop.
+
 **One word per line (cause found 2026-11-28).** Some PDFs (4 of 17 with text:
 286947, 295437 and 9778 from Google Docs' Skia renderer, 78486 from iText)
 draw every word and every space glyph in its own `BT`/`ET` block, each

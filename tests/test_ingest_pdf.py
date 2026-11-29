@@ -4,8 +4,21 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from src import ingest_pdf  # noqa: E402
+import pytest  # noqa: E402
+
+from src import ingest_pdf, ocr_pdf  # noqa: E402
 from tests.test_check_pdf import make_pdf, write  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def no_ocr(monkeypatch):
+    """Tests run as if tesseract were absent unless they say otherwise, so the laptop and CI agree."""
+    monkeypatch.setattr(ocr_pdf, "available", lambda: False)
+
+
+def fake_ocr(monkeypatch, text="OCR words read from the scan"):
+    monkeypatch.setattr(ocr_pdf, "available", lambda: True)
+    monkeypatch.setattr(ocr_pdf, "ocr", lambda file: [text] * 2)
 
 
 def run(tmp_path, data: bytes, doc_id="101", name="doc.pdf"):
@@ -38,7 +51,92 @@ def test_scan_is_recorded_not_dropped(tmp_path):
     assert not (root / "text" / "101.txt").exists()
     assert (root / "pdfs" / "101.pdf").exists()
     [row] = manifest(root)
-    assert (row["scanned"], row["text_bytes"]) == ("1", "0")
+    assert (row["scanned"], row["text_bytes"], row["text_source"], row["ocr_confirmed"]) == ("1", "0", "none", "")
+
+
+def test_scan_gets_ocr_text_marked_ocr_and_unconfirmed(tmp_path, monkeypatch, capsys):
+    fake_ocr(monkeypatch)
+    rc, root = run(tmp_path, make_pdf(["", ""]))
+    assert rc == 0
+    assert '"text_source": "ocr"' in capsys.readouterr().out
+    assert (root / "text" / "101.txt").read_text().startswith("=== page 1 ===\nOCR words read from the scan")
+    [row] = manifest(root)
+    assert (row["scanned"], row["text_source"], row["ocr_confirmed"]) == ("1", "ocr", "")
+
+
+def test_text_pdf_is_marked_pdf_and_never_ocred(tmp_path, monkeypatch):
+    fake_ocr(monkeypatch)
+    rc, root = run(tmp_path, make_pdf(["alpha"]))
+    assert "OCR words" not in (root / "text" / "101.txt").read_text()
+    assert manifest(root)[0]["text_source"] == "pdf"
+
+
+def _confirmed_ocr_doc(tmp_path, monkeypatch, capsys):
+    fake_ocr(monkeypatch)
+    _, root = run(tmp_path, make_pdf(["", ""]))
+    (root / ingest_pdf.OCR_CHECKS).write_text("| document_id | date | compared | wrong | for |\n|---|---|---|---|---|\n"
+                                              "| 101 | 2026-11-20 | p1 | none | x |\n| 101 | 2026-11-28 | p2 | none | x |\n")
+    capsys.readouterr()
+    assert ingest_pdf.main(["--confirm-ocr", "101", "--root", str(root)]) == 0
+    assert manifest(root)[0]["ocr_confirmed"] == "2026-11-28"  # the newest check
+    capsys.readouterr()
+    return root
+
+
+def test_confirm_ocr_refused_without_its_log_row(tmp_path, monkeypatch, capsys):
+    fake_ocr(monkeypatch)
+    _, root = run(tmp_path, make_pdf(["", ""]))
+    capsys.readouterr()
+    assert ingest_pdf.main(["--confirm-ocr", "101", "--root", str(root)]) == 1
+    assert "no row for 101 in ocr_checks.md" in capsys.readouterr().out
+    assert manifest(root)[0]["ocr_confirmed"] == ""
+
+
+def test_confirm_ocr_refused_for_a_text_layer_document(tmp_path, capsys):
+    _, root = run(tmp_path, make_pdf(["alpha"]))
+    (root / ingest_pdf.OCR_CHECKS).write_text("| 101 | 2026-11-28 | p1 | none | x |\n")
+    assert ingest_pdf.main(["--confirm-ocr", "101", "--root", str(root)]) == 1
+    assert manifest(root)[0]["ocr_confirmed"] == ""
+
+
+def test_recheck_keeps_confirmation_while_ocr_text_is_unchanged(tmp_path, monkeypatch, capsys):
+    root = _confirmed_ocr_doc(tmp_path, monkeypatch, capsys)
+    assert ingest_pdf.main(["--recheck", "--root", str(root)]) == 0
+    assert capsys.readouterr().out == ""
+    assert manifest(root)[0]["ocr_confirmed"] == "2026-11-28"
+
+
+def test_recheck_clears_confirmation_when_ocr_text_changes(tmp_path, monkeypatch, capsys):
+    root = _confirmed_ocr_doc(tmp_path, monkeypatch, capsys)
+    fake_ocr(monkeypatch, text="a newer tesseract reads it differently")
+    assert ingest_pdf.main(["--recheck", "--root", str(root)]) == 0
+    assert '"ocr_confirmed": ["2026-11-28", ""]' in capsys.readouterr().out
+    assert manifest(root)[0]["ocr_confirmed"] == ""
+
+
+def test_recheck_keeps_ocr_text_when_tesseract_is_missing(tmp_path, monkeypatch, capsys):
+    root = _confirmed_ocr_doc(tmp_path, monkeypatch, capsys)
+    monkeypatch.setattr(ocr_pdf, "available", lambda: False)
+    assert ingest_pdf.main(["--recheck", "--root", str(root)]) == 0
+    assert "OCR text kept" in capsys.readouterr().out
+    assert (root / "text" / "101.txt").exists()
+    assert manifest(root)[0]["ocr_confirmed"] == "2026-11-28"
+
+
+def test_recheck_upgrades_the_previous_header_and_ingest_says_how(tmp_path, capsys):
+    root = tmp_path / "private"
+    root.mkdir()
+    (root / "manifest.csv").write_text(",".join(ingest_pdf.PREVIOUS_FIELDS) + "\n")
+    src = write(tmp_path, make_pdf(["alpha"]))
+    assert ingest_pdf.main([str(src), "--id", "101", "--root", str(root)]) == 1
+    assert "run --recheck once to upgrade it" in capsys.readouterr().out
+    run(tmp_path, make_pdf(["alpha"]), doc_id="101")  # still refused
+    assert manifest(root) == []
+    old = ",".join(ingest_pdf.PREVIOUS_FIELDS) + "\n" + "7,T,s,1,1,0,1,0,C,d,d\n8,T,s,1,1,1,0,0,C,d,d\n"
+    (root / "manifest.csv").write_text(old)
+    assert ingest_pdf.main(["--recheck", "--root", str(root)]) == 0
+    assert '"status": "upgraded"' in capsys.readouterr().out
+    assert [(r["text_source"], r["ocr_confirmed"]) for r in manifest(root)] == [("none", ""), ("pdf", "")]
 
 
 def test_challenge_page_refused_and_nothing_written(tmp_path, capsys):
@@ -144,9 +242,10 @@ def test_recheck_turns_a_stamped_scan_into_a_scan_and_drops_its_text(tmp_path, m
     root = tmp_path / "private"
     assert manifest(root)[0]["scanned"] == "0" and (root / "text" / "101.txt").exists()
     monkeypatch.undo()
+    monkeypatch.setattr(ocr_pdf, "available", lambda: False)  # undo() removed the autouse no_ocr too
     capsys.readouterr()
     assert ingest_pdf.main(["--recheck", "--root", str(root)]) == 0
-    assert '"changed": {"scanned": ["0", "1"]}' in capsys.readouterr().out
+    assert '"changed": {"scanned": ["0", "1"], "text_source": ["pdf", "none"]}' in capsys.readouterr().out
     [row] = manifest(root)
     assert (row["scanned"], row["obtained"], row["route"]) == ("1", "2026-11-24", "C")  # provenance kept
     assert not (root / "text" / "101.txt").exists()

@@ -48,7 +48,8 @@ Evidence and probe results: `docs/ACQUISITION_TESTS.md`. Decision rows:
 - **A hosted database as the store, for now.** The text files are the source
   of truth, so loading them elsewhere later is one script. A free-tier hosted
   database is to be tested (`TODO.md`).
-- **OCR and structured table extraction, for now.** The scanned share is
-  unmeasured; decide after the first test batch.
+- **Structured table extraction, for now.** OCR is in (2026-11-28): scans get
+  OCR text marked `ocr`, unconfirmed until the owner checks it on request
+  (`docs/DECISIONS.md`).
 - **Other portals and non-council documents, for now.** Edmonton's council
   portal first; nothing else until that is in use.

@@ -34,6 +34,7 @@ the lines that pass.
 - [ ] **T-7. Fill `data/DATA.md`** for the portal source when the crawler lands (endpoints, record keys, the report-number prefix change).
 
 ### Waiting on the owner
+- [ ] **Owner runs:** on the laptop, check 295439's five 2026 municipal rates against `pdfs/295439.pdf` (Residential 0.0077419, Farmland 0.0077419, Other Residential 0.0082064, Mature Area Derelict Residential 0.0252216, Non-Residential 0.0252216), add an `ocr_checks.md` row, run `python -m src.ingest_pdf --confirm-ocr 295439`, mark the `WANTED.md` row `confirmed`, then tell `edmonton-tax-viz` — it cites the signed bylaw for Farmland, which Open Data omits · confirm: `grep -E '^295439,' data/raw/private/manifest.csv` ends in a date · medium · since 2026-11-30
 
 ## Done
 

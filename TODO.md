@@ -26,7 +26,6 @@ the lines that pass.
 ## Open work
 
 ### Session work
-- [ ] **T-1. Tell the requesters about the OCR text** (2026-11-28): `edmonton-tax-viz` for 295439 (it uses 295437; the OCR is a cross-check) and `alberta-regional-viz` for 9739 (the OIC; it said 9739 doesn't block it). Say it is `status: ocr`, unconfirmed, and how to ask for a confirm (`docs/WANTED.md` §"confirm requested"). Neither was reachable from the laptop (Remote Control off). Then mark both `WANTED.md` rows told. Done when both are told.
 - [ ] **T-2. Run the acquisition route tests on the laptop** (`docs/ACQUISITION_TESTS.md`): route C (the owner's own browser, Firefox) first, then A and B (approved 2026-11-16). The checker exists (`src/check_pdf.py`). 2026-11-24: A and B blocked (403 challenge); C got 7 of 7, results table in the doc. Text for all 7 ingested on the laptop (`src/ingest_pdf.py`, private repo `f7680ea`). Left: the owner chooses a route (C now, D for batches?) and it gets a `docs/DECISIONS.md` row; the batch test. Done when a route is chosen.
 - [ ] **T-3. `scripts/check_records.py` keeps the last of two manifest rows with one `document_id`** (code review of the search-v1 PR, 2026-11-28; pre-existing). Its dict comprehension drops the earlier row without a word, so its checks see one row. `src/build_index.py` now fails on a duplicate (`test_duplicate_manifest_id_fails`); give the records guard the same error and a test.
 - [ ] **T-4. Catalogue crawler** (plan first, it is a new module): meetings 2012 on from the calendar endpoint, agenda and minutes HTML, attachment links. Years before 2012 are unprobed. Count check against the calendar's own totals.
@@ -39,6 +38,8 @@ the lines that pass.
 ## Done
 
 Closed items moved out of `## Open work` live in **`docs/TODO_archive.md`** — one line each below, reasoning there.
+
+- [x] **T-1. Tell the requesters about the OCR text** — CLOSED 2026-11-30 · `docs/TODO_archive.md`
 
 - [x] **Try OCR on the laptop** — CLOSED 2026-11-28 · `docs/TODO_archive.md`
 

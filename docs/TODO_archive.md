@@ -8,6 +8,8 @@ Items are verbatim as they were closed, newest-moved first in the order they app
 
 ---
 
+- [x] **T-1. Tell the requesters about the OCR text** (2026-11-28): `edmonton-tax-viz` for 295439 (it uses 295437; the OCR is a cross-check) and `alberta-regional-viz` for 9739 (the OIC; it said 9739 doesn't block it). Say it is `status: ocr`, unconfirmed, and how to ask for a confirm (`docs/WANTED.md` §"confirm requested"). Neither was reachable from the laptop (Remote Control off). Then mark both `WANTED.md` rows told. Done when both are told. CLOSED 2026-11-30: both told by SendMessage; `WANTED.md` rows marked.
+
 - [x] **Try OCR on the laptop** — CLOSED 2026-11-28: OCR is in scope (`docs/DECISIONS.md` 2026-11-28 row); `src/ocr_pdf.py`, manifest `text_source`/`ocr_confirmed`, search `status: ocr`; 295439 and 9739 have unconfirmed OCR text; scores in `docs/ACQUISITION_TESTS.md` §"OCR". (owner, 2026-11-27; `docs/SCOPE.md` lists OCR as out of scope "for now", so this is a trial, not a scope change). Test case: 295439, the signed 2026 tax bylaw (`scanned=1`, PDF kept as `pdfs/295439.pdf`). Its unsigned twin 295437 has text and passed unamended, so it is the answer key: compare the OCR output against `text/295437.txt`. Propose the tool and where it plugs in (a new module or an `src/ingest_pdf.py` option) before building, since a new module needs a plan. Count the scans in the 12-row wanted batch too, so the scope decision has the scanned share. 2026-11-27: 1 of 12 (9739, the OIC 359/2018 attachment, 13 pages) — so far 2 scans in 19 documents. Done when the comparison is written down and the owner decides whether OCR goes into scope (a `docs/DECISIONS.md` row).
 
 

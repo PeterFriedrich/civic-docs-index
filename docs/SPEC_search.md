@@ -37,7 +37,11 @@ meetings and documents separate so the crawler only adds rows.
 
 ## Index: `data/processed/index.sqlite` (gitignored, derived)
 
-- `documents(document_id PK, title, status, pages, word_per_line, in_catalogue, ocr_confirmed)`
+- `documents(document_id PK, title, status, pages, word_per_line, in_catalogue, ocr_confirmed, source_url)`
+  - `document_id` is an eSCRIBE DocumentId, or a slug for a document from
+    outside eSCRIBE (`edmonton-annual-report-2022`); `source_url` is the URL
+    that document was fetched from, null for eSCRIBE
+    (`docs/SPEC_other_sources.md`).
   - `status` is one of `text`, `ocr`, `scan` or `not_acquired`, from the
     manifest's `text_source` (`pdf`, `ocr`, `none`; 2026-11-28).
   - `ocr_confirmed` is null until the owner has checked an OCR text against its
@@ -118,6 +122,9 @@ The output is a single JSON object:
 - Hits from text come first, ranked by `bm25`.
 - `title_only` lists documents whose title matched but whose text didn't, with
   their status.
+- Every hit and title-only entry carries `source_url`: null for an eSCRIBE
+  document, the URL it came from otherwise. A document from outside eSCRIBE
+  has no meetings and `in_catalogue=0`.
 - Every hit and title-only entry carries `ocr_confirmed`. A hit with `status:
   ocr` and `ocr_confirmed: null` is unchecked OCR: check the numbers you use
   against the PDF, or ask for a confirm. `text_hits_total` and `title_only_total` give the uncut counts,
@@ -134,7 +141,8 @@ The output is a single JSON object:
   file or the catalogue changed since the last build, so a `git pull` of new
   text is picked up with no extra step. The build stamps the newest input mtime
   it saw *before* reading, and the root it read, in `meta`; a file written
-  during a build, or a different `--root`, triggers the next rebuild. `index_rebuilt_now` says when it did. The build
+  during a build, a different `--root`, or an index whose `meta.schema` is not
+  `build_index.SCHEMA` (built by older code) triggers the next rebuild. `index_rebuilt_now` says when it did. The build
   takes 1.1 s, so this stays.
 
 ## Guards (tests before the build is called done)

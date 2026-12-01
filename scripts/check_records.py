@@ -25,6 +25,13 @@ against it:
      confirmation always has its record. A WANTED status ``confirm requested``
      names an OCR document; until it is confirmed that is a warning (the owner
      owes the check), and once confirmed the status must say ``confirmed``.
+  8. Each row's id, ``source`` and ``source_url`` belong together
+     (``src.ingest_pdf.id_problem``).
+  9. ``handover.csv`` lists documents another project holds on the server
+     (docs/SPEC_other_sources.md). Once one is ingested, its sha256 and
+     source_url match the handover row, unless ``mismatch_accepted`` holds the
+     date the owner accepted a different file; until it is ingested, and until
+     its holder is ``told``, that is a warning.
 
 ``KNOWN`` lists disagreements already tracked in TODO.md. A known one that no
 longer occurs fails too, so the list cannot go stale. A fetched row that is not
@@ -37,16 +44,20 @@ import argparse
 import csv
 import hashlib
 import re
+import shlex
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from src.ingest_pdf import OCR_CHECKS, ocr_check_dates, word_per_line  # noqa: E402
+from src.ingest_pdf import ANY_ID, OCR_CHECKS, id_problem, ocr_check_dates, word_per_line  # noqa: E402
 
 # id -> (rule, why). Each is a TODO.md item; remove the entry when it is fixed.
 KNOWN: dict[str, tuple[str, str]] = {}
 
-ROW = re.compile(r"^\| (\d+) \|.*\| ([^|]*) \|$")
+ROW = re.compile(rf"^\| ({ANY_ID}) \|.*\| ([^|]*) \|$")
+HANDOVER = "handover.csv"
+HANDOVER_FIELDS = ["document_id", "title", "source_url", "server_path", "holder", "sha256", "bytes",
+                   "mismatch_accepted", "told"]
 
 
 def wanted_rows(md: str) -> dict[str, str]:
@@ -63,8 +74,9 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
     with (root / "manifest.csv").open(newline="", encoding="utf-8") as f:
         rows = csv.DictReader(f)
-        if "text_source" not in (rows.fieldnames or []):
-            return ["manifest.csv has the header from before text_source: run python -m src.ingest_pdf --recheck"], []
+        for col in ("text_source", "source", "source_url"):
+            if col not in (rows.fieldnames or []):
+                return [f"manifest.csv has the header from before {col}: run python -m src.ingest_pdf --recheck"], []
         manifest = {r["document_id"]: r for r in rows}
     texts = {p.stem for p in (root / "text").glob("*.txt")} if (root / "text").is_dir() else set()
     seen_known = set()
@@ -72,6 +84,8 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
     log = root / OCR_CHECKS
     checks = ocr_check_dates(log.read_text(encoding="utf-8")) if log.exists() else {}
     for doc_id, r in manifest.items():
+        if problem := id_problem(doc_id, r["source"] or "", r["source_url"] or ""):
+            errors.append(f"{doc_id}: {problem}")
         has_text, source = doc_id in texts, r["text_source"]
         if source not in ("pdf", "ocr", "none"):
             errors.append(f"{doc_id}: manifest text_source={source!r}")
@@ -128,6 +142,10 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
     for doc_id in sorted(set(KNOWN) - seen_known):
         errors.append(f"{doc_id}: KNOWN exception no longer occurs; remove it ({KNOWN[doc_id][1]})")
 
+    handover_errors, handover_warnings = check_handover(root, manifest)
+    errors += handover_errors
+    warnings += handover_warnings
+
     pdfs = root / "pdfs"
     if pdfs.is_dir():
         for doc_id, r in manifest.items():
@@ -136,6 +154,49 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
                 errors.append(f"{doc_id}: no pdfs/{doc_id}.pdf")
             elif hashlib.sha256(p.read_bytes()).hexdigest() != r["sha256"]:
                 errors.append(f"{doc_id}: pdfs/{doc_id}.pdf sha256 differs from manifest.csv")
+    return errors, warnings
+
+
+def check_handover(root: Path, manifest: dict[str, dict]) -> tuple[list[str], list[str]]:
+    path = root / HANDOVER
+    if not path.exists():
+        return [], []
+    errors, warnings = [], []
+    with path.open(newline="", encoding="utf-8") as f:
+        rows = csv.DictReader(f)
+        if rows.fieldnames != HANDOVER_FIELDS:
+            return [f"{HANDOVER} header is {rows.fieldnames}, expected {HANDOVER_FIELDS}"], []
+        rows = list(rows)
+    seen = set()
+    for h in rows:
+        doc_id = h["document_id"]
+        if doc_id in seen:
+            errors.append(f"{doc_id}: listed twice in {HANDOVER}")
+            continue
+        seen.add(doc_id)
+        if problem := id_problem(doc_id, "web", h["source_url"] or ""):
+            errors.append(f"{doc_id}: {HANDOVER}: {problem}")
+            continue
+        r = manifest.get(doc_id)
+        if r is None:
+            if h["mismatch_accepted"] or h["told"]:
+                errors.append(f"{doc_id}: {HANDOVER} has mismatch_accepted/told but it is not in manifest.csv")
+            else:
+                warnings.append(f"{doc_id}: handed over, not ingested yet (owner, on the laptop: download "
+                                f"{h['source_url']}, then python -m src.ingest_pdf FILE --id {doc_id} "
+                                f"--url {shlex.quote(h['source_url'])} --title {shlex.quote(h['title'])})")
+            continue
+        if r["source_url"] != h["source_url"]:
+            errors.append(f"{doc_id}: manifest source_url {r['source_url']} is not {HANDOVER}'s {h['source_url']}")
+        if r["sha256"] != h["sha256"] and not h["mismatch_accepted"]:
+            errors.append(f"{doc_id}: the ingested file (sha256 {r['sha256'][:12]}) is not the server copy "
+                          f"{h['server_path']} ({h['sha256'][:12]}); keep it only if the owner accepts it, and "
+                          f"then write the date in mismatch_accepted")
+        elif r["sha256"] == h["sha256"] and h["mismatch_accepted"]:
+            errors.append(f"{doc_id}: mismatch_accepted is set but the sha256 matches; clear it")
+        if not h["told"]:
+            warnings.append(f"{doc_id}: ingested, but {h['holder']} isn't told yet (then server deletes "
+                            f"{h['server_path']}; write the date in told)")
     return errors, warnings
 
 

@@ -157,7 +157,10 @@ written, then writes into the private repo (`data/raw/private/`):
 
 - `text/<id>.txt`, one `=== page N ===` block per page (not for a scan);
 - a `manifest.csv` row: document_id, title, sha256, bytes, pages,
-  text_bytes, scanned, word_per_line, route, obtained, ingested.
+  text_bytes, scanned, word_per_line, route, obtained, ingested,
+  text_source, ocr_confirmed, source, source_url. `source` is `escribe`, or
+  `web` for a document from outside eSCRIBE, which has a slug id, its
+  `source_url` and route `W` (`docs/SPEC_other_sources.md`).
   `word_per_line=1` means the text came out with a space-only line after
   every word and the repair below did not fix it: kept, but grep and reading
   fail on it (FTS5 phrase search still matches). A manifest with a different

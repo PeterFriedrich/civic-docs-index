@@ -272,3 +272,47 @@ def test_recheck_with_nothing_changed_prints_nothing_and_keeps_the_manifest(tmp_
     assert ingest_pdf.main(["--recheck", "--root", str(root)]) == 0
     assert capsys.readouterr().out == ""
     assert (root / "manifest.csv").read_text() == before
+
+
+URL = "https://www.edmonton.ca/sites/default/files/public-files/2022FinancialAnnualReport.pdf"
+
+
+def test_web_document_is_ingested_with_its_slug_url_and_route_w(tmp_path):
+    src = write(tmp_path, make_pdf(["alpha"]))
+    root = tmp_path / "private"
+    assert ingest_pdf.main([str(src), "--id", "edmonton-annual-report-2022", "--url", URL, "--root", str(root)]) == 0
+    [row] = manifest(root)
+    assert (row["source"], row["source_url"], row["route"]) == ("web", URL, "W")
+    assert (root / "text" / "edmonton-annual-report-2022.txt").exists()
+    rc, _ = run(tmp_path, make_pdf(["beta"]), doc_id="102")
+    assert rc == 0 and manifest(root)[1]["source"] == "escribe" and manifest(root)[1]["source_url"] == ""
+
+
+@pytest.mark.parametrize("args", [
+    ["--id", "edmonton-annual-report-2022"],  # a slug needs the URL it came from
+    ["--id", "101", "--url", URL],  # a DocumentId's URL follows from the id
+    ["--id", "Edmonton-2022", "--url", URL],  # not a slug
+    ["--id", "edmonton-2022", "--url", "www.edmonton.ca/x.pdf"],  # not a URL
+])
+def test_id_and_url_that_do_not_belong_together_are_refused(tmp_path, args):
+    src = write(tmp_path, make_pdf(["alpha"]))
+    with pytest.raises(SystemExit) as e:
+        ingest_pdf.main([str(src), *args, "--root", str(tmp_path / "p")])
+    assert e.value.code == 2 and not (tmp_path / "p").exists()
+
+
+def test_recheck_upgrades_the_pre_source_header(tmp_path, capsys):
+    root = tmp_path / "private"
+    root.mkdir()
+    (root / "manifest.csv").write_text(",".join(ingest_pdf.PRE_SOURCE_FIELDS) + "\n7,T,s,1,1,0,1,0,C,d,d,ocr,2026-11-30\n")
+    assert run(tmp_path, make_pdf(["alpha"]))[0] == 1
+    assert "run --recheck once to upgrade it" in capsys.readouterr().out
+    assert ingest_pdf.main(["--recheck", "--root", str(root)]) == 0
+    assert "manifest gained source, source_url" in capsys.readouterr().out
+    [row] = manifest(root)
+    assert (row["text_source"], row["ocr_confirmed"], row["source"], row["source_url"]) == ("ocr", "2026-11-30", "escribe", "")
+
+
+def test_ocr_check_rows_are_read_for_slug_ids():
+    md = "| 295439 | 2026-12-02 | five rates |\n| chc-annual-report-2022 | 2026-12-03 | totals |\n"
+    assert ingest_pdf.ocr_check_dates(md) == {"295439": ["2026-12-02"], "chc-annual-report-2022": ["2026-12-03"]}

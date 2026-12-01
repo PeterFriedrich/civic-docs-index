@@ -9,7 +9,7 @@ import pytest
 
 from src import build_index, search
 
-FIELDS = "document_id,title,sha256,bytes,pages,text_bytes,scanned,word_per_line,route,obtained,ingested,text_source,ocr_confirmed\n"
+FIELDS = "document_id,title,sha256,bytes,pages,text_bytes,scanned,word_per_line,route,obtained,ingested,text_source,ocr_confirmed,source,source_url\n"
 REAL = build_index.ROOT
 
 
@@ -29,7 +29,7 @@ def _root(tmp_path, extra_catalogue=""):
         + _line("3", "CR_6605 Leduc annexation update")
         + _line(None, None, meeting="m3")
         + extra_catalogue)
-    (root / "manifest.csv").write_text(FIELDS + "1,T1,s,1,2,1,0,0,C,d,d,pdf,\n2,T2,s,1,1,0,1,0,C,d,d,none,\n9,Outside the catalogue,s,1,1,1,0,1,C,d,d,pdf,\n")
+    (root / "manifest.csv").write_text(FIELDS + "1,T1,s,1,2,1,0,0,C,d,d,pdf,,escribe,\n2,T2,s,1,1,0,1,0,C,d,d,none,,escribe,\n9,Outside the catalogue,s,1,1,1,0,1,C,d,d,pdf,,escribe,\n")
     (root / "text" / "1.txt").write_text("=== page 1 ===\nthe lower of the two rates\n\n=== page 2 ===\nforgiveness of taxes\n")
     (root / "text" / "9.txt").write_text("=== page 1 ===\n" + "".join(f"{w}\n \n" for w in "Negotiation Commitments for annexed land".split()))
     return root
@@ -292,7 +292,7 @@ def test_real_scan_and_report_and_outside_catalogue(real_db):
 def _with_ocr_doc(tmp_path, confirmed=""):
     root = _root(tmp_path)
     with (root / "manifest.csv").open("a") as f:
-        f.write(f"4,Scanned bylaw,s,1,1,0,1,0,C,d,d,ocr,{confirmed}\n")
+        f.write(f"4,Scanned bylaw,s,1,1,0,1,0,C,d,d,ocr,{confirmed},escribe,\n")
     (root / "text" / "4.txt").write_text("=== page 1 ===\nthe mill rate schedule\n")
     index = tmp_path / "i.sqlite"
     build_index.build(root, index)
@@ -314,10 +314,10 @@ def test_confirmed_ocr_carries_its_date(tmp_path):
 
 
 @pytest.mark.parametrize("row, why", [
-    ("4,T,s,1,1,0,1,0,C,d,d,pdf,\n", "a scan cannot have a text layer source"),
-    ("4,T,s,1,1,0,0,0,C,d,d,ocr,\n", "a text-layer file is not OCR"),
-    ("4,T,s,1,1,0,0,0,C,d,d,pdf,2026-11-28\n", "only OCR text is confirmed"),
-    ("4,T,s,1,1,0,1,0,C,d,d,,\n", "text_source is required"),
+    ("4,T,s,1,1,0,1,0,C,d,d,pdf,,escribe,\n", "a scan cannot have a text layer source"),
+    ("4,T,s,1,1,0,0,0,C,d,d,ocr,,escribe,\n", "a text-layer file is not OCR"),
+    ("4,T,s,1,1,0,0,0,C,d,d,pdf,2026-11-28,escribe,\n", "only OCR text is confirmed"),
+    ("4,T,s,1,1,0,1,0,C,d,d,,,escribe,\n", "text_source is required"),
 ])
 def test_inconsistent_text_source_fails_the_build(tmp_path, row, why):
     root = _root(tmp_path)
@@ -340,3 +340,46 @@ def test_title_only_ocr_result_carries_ocr_confirmed(tmp_path):
     root, db = _with_ocr_doc(tmp_path, confirmed="2026-11-28")
     [d] = [t for t in search.search(db, "scanned", 10, False)["title_only"] if t["document_id"] == "4"]
     assert (d["status"], d["ocr_confirmed"]) == ("ocr", "2026-11-28")
+
+
+WEB_URL = "https://www.calgary.ca/content/dam/www/cfod/finance/documents/Finance-2023-Annual-Report.pdf"
+
+
+def _with_web_doc(tmp_path, row=None):
+    root = _root(tmp_path)
+    with (root / "manifest.csv").open("a") as f:
+        f.write(row or f"calgary-annual-report-2023,City of Calgary 2023 Annual Report,s,1,1,1,0,0,W,d,d,pdf,,web,{WEB_URL}\n")
+    (root / "text" / "calgary-annual-report-2023.txt").write_text("=== page 1 ===\nconsolidated statement of operations\n")
+    return root
+
+
+def test_web_document_is_found_by_text_title_and_slug_with_its_url(tmp_path):
+    root, index = _with_web_doc(tmp_path), tmp_path / "i.sqlite"
+    build_index.build(root, index)
+    db = _db(index)
+    [hit] = search.search(db, '"statement of operations"', 10, False)["hits"]
+    assert (hit["document_id"], hit["source_url"], hit["meetings"]) == ("calgary-annual-report-2023", WEB_URL, [])
+    [t] = search.search(db, "Calgary", 10, True)["title_only"]
+    assert (t["document_id"], t["source_url"]) == ("calgary-annual-report-2023", WEB_URL)
+    d = search.lookup_id(db, "calgary-annual-report-2023", root)
+    assert (d["status"], d["in_catalogue"], d["source_url"]) == ("text", 0, WEB_URL)
+    assert search.lookup_id(db, "1", root)["source_url"] is None
+    assert search.main(["--id", "calgary-annual-report-2023", "--root", str(root), "--index", str(index)]) == 0
+
+
+@pytest.mark.parametrize("row, why", [
+    (f"calgary-annual-report-2023,T,s,1,1,1,0,0,W,d,d,pdf,,escribe,\n", "an eSCRIBE id is a numeric DocumentId"),
+    (f"calgary-annual-report-2023,T,s,1,1,1,0,0,W,d,d,pdf,,web,\n", "needs the URL it was fetched from"),
+    (f"calgary-annual-report-2023,T,s,1,1,1,0,0,W,d,d,pdf,,,{WEB_URL}\n", "source is escribe or web"),
+])
+def test_id_source_and_url_that_disagree_fail_the_build(tmp_path, row, why):
+    with pytest.raises(build_index.BuildError, match=why):
+        build_index.build(_with_web_doc(tmp_path, row), tmp_path / "i.sqlite")
+
+
+def test_escribe_row_with_a_url_fails_the_build(tmp_path):
+    root = _root(tmp_path)
+    m = root / "manifest.csv"
+    m.write_text(m.read_text().replace("pdf,,escribe,\n", f"pdf,,escribe,{WEB_URL}\n", 1))
+    with pytest.raises(build_index.BuildError, match="an eSCRIBE document has no source_url"):
+        build_index.build(root, tmp_path / "i.sqlite")

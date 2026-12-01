@@ -2,6 +2,7 @@
 
     python -m src.search "lower of the two rates" [--limit 10] [--titles-only]
     python -m src.search --id 130904
+    python -m src.search --id edmonton-annual-report-2022   (a document from outside eSCRIBE)
     python -m src.search --report FCS00406
     (all take --root and --index; defaults resolve from this file, not the working dir)
 
@@ -17,6 +18,8 @@ given alongside the limited lists, so a cut list is visibly cut. Text read by OC
 has status "ocr", and every result carries "ocr_confirmed": null until the owner
 has checked that text against the PDF, then the check's date. Check the numbers
 you use from an unconfirmed OCR document against the PDF, or ask for a confirm.
+"source_url" is the URL a document from outside eSCRIBE was fetched from, and
+null for an eSCRIBE document (docs/SPEC_other_sources.md).
 
 The index is rebuilt first when any input is newer than it (src/build_index.py).
 Schema and reasons: docs/SPEC_search.md.
@@ -54,11 +57,10 @@ def _meetings(db, doc_id: str) -> list[dict]:
 
 
 def _doc(db, doc_id: str) -> dict | None:
-    row = db.execute("SELECT document_id, title, status, pages, word_per_line, in_catalogue, ocr_confirmed FROM documents "
-                     "WHERE document_id=?", (doc_id,)).fetchone()
+    keys = ["document_id", "title", "status", "pages", "word_per_line", "in_catalogue", "ocr_confirmed", "source_url"]
+    row = db.execute(f"SELECT {', '.join(keys)} FROM documents WHERE document_id=?", (doc_id,)).fetchone()
     if row is None:
         return None
-    keys = ["document_id", "title", "status", "pages", "word_per_line", "in_catalogue", "ocr_confirmed"]
     return dict(zip(keys, row))
 
 
@@ -93,7 +95,8 @@ def search(db, query: str, limit: int, titles_only: bool) -> dict:
             d = _doc(db, doc_id)
             out["hits"].append({"document_id": doc_id, "title": d["title"], "source": "text", "page": int(page),
                                 "snippet": " ".join(snip.split()), "rank": round(rank, 3), "status": d["status"],
-                                "ocr_confirmed": d["ocr_confirmed"], "meetings": _meetings(db, doc_id)})
+                                "ocr_confirmed": d["ocr_confirmed"], "source_url": d["source_url"],
+                                "meetings": _meetings(db, doc_id)})
     rows, mode = _match(db, "SELECT document_id FROM titles_fts WHERE titles_fts MATCH ? ORDER BY bm25(titles_fts)",
                         query, ())
     # "fts5" only when both searches ran the query as written.
@@ -105,7 +108,8 @@ def search(db, query: str, limit: int, titles_only: bool) -> dict:
     for doc_id in title_only[:limit]:
         d = _doc(db, doc_id)
         out["title_only"].append({"document_id": doc_id, "title": d["title"], "status": d["status"],
-                                  "ocr_confirmed": d["ocr_confirmed"], "meetings": _meetings(db, doc_id)})
+                                  "ocr_confirmed": d["ocr_confirmed"], "source_url": d["source_url"],
+                                  "meetings": _meetings(db, doc_id)})
     return out
 
 
@@ -130,7 +134,7 @@ def lookup_report(db, report: str, root: Path) -> dict:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("query", nargs="?")
-    ap.add_argument("--id", help="eSCRIBE DocumentId")
+    ap.add_argument("--id", help="eSCRIBE DocumentId, or a web document's slug")
     ap.add_argument("--report", help="report number, e.g. FCS00406 or CR_6605")
     ap.add_argument("--limit", type=int, default=10)
     ap.add_argument("--titles-only", action="store_true")

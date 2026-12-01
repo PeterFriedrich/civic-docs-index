@@ -25,7 +25,13 @@ Evidence and probe results: `docs/ACQUISITION_TESTS.md`. Decision rows:
    bytes, pages, route, date) is committed to the private data repo.
 3. **Search**: SQLite FTS5 over the catalogue and extracted text, plus exact
    lookup by DocumentId and report number. The index is derived and gitignored.
-4. **A JSON command line** other sessions call from their own repo. A hit
+4. **Civic documents from other sources** (owner, 2026-12-01): documents
+   published by a municipality, a provincial ministry or agency, or a
+   municipal corporation that a project on the box downloaded or asks for
+   (annual reports, advisories, bylaws, rate tables). Added one at a time
+   under a slug id with the URL they came from; loose copies elsewhere on the
+   box are handed over and then deleted. `docs/SPEC_other_sources.md`.
+5. **A JSON command line** other sessions call from their own repo. A hit
    carries DocumentId, meeting, item, page and a passage. A DocumentId without
    text is reported as such, never left out: `scan` when the PDF was acquired
    but has no text layer, `not_acquired` otherwise.
@@ -51,5 +57,8 @@ Evidence and probe results: `docs/ACQUISITION_TESTS.md`. Decision rows:
 - **Structured table extraction, for now.** OCR is in (2026-11-28): scans get
   OCR text marked `ocr`, unconfirmed until the owner checks it on request
   (`docs/DECISIONS.md`).
-- **Other portals and non-council documents, for now.** Edmonton's council
-  portal first; nothing else until that is in use.
+- **Crawling any source but eSCRIBE.** Other civic documents come in one at
+  a time (item 4 above), not by crawling another portal or site.
+- **Statistical tables, boundary files and pipeline datasets** (StatCan
+  tables, Open Data CSVs a project parses), and personal files. They are data
+  for the projects that use them, not documents to search.

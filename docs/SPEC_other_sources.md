@@ -1,8 +1,7 @@
 # SPEC: documents from sources other than eSCRIBE
 
-**Status: proposed 2026-12-01, waiting on the owner's review. Nothing is built.**
-When it is approved, the build PR changes `docs/SCOPE.md`, adds the
-`docs/DECISIONS.md` row with its guards, and updates `docs/SPEC_search.md`.
+**Status: approved by the owner 2026-12-01 and built** (`docs/DECISIONS.md`
+row of that date). `docs/SCOPE.md` §"What it does" item 4.
 
 ## Why
 
@@ -64,37 +63,47 @@ Rejected:
 
 ## Moving a document here
 
-1. **Server: hash the copy.** The `server` session writes one row per
-   document to `handover.csv` in the private repo: id, title, source_url,
-   server_path, sha256, bytes.
+1. **Server: hash the copy.** This session writes one row per document to
+   `handover.csv` in the private repo once its source URL is known:
+   `document_id, title, source_url, server_path, holder, sha256, bytes,
+   mismatch_accepted, told`. `holder` is the session that downloaded it.
 2. **Laptop: download and ingest.** The owner downloads `source_url` and runs
-   `src/ingest_pdf.py --id <slug> --url <source_url> --route W`.
+   `src/ingest_pdf.py FILE --id <slug> --url <source_url> --title <title>`
+   (route defaults to `W` with `--url`). `scripts/check_records.py` prints
+   that command for every handover row not yet ingested. Copying the server
+   file to the laptop instead (`scp`) gives the same bytes for certain; the
+   URL is still recorded.
 3. **Guard:** `scripts/check_records.py` errors when an ingested document's
    sha256 differs from its `handover.csv` row. A mismatch means a Wayback
    capture or a publisher reissue gave different bytes. The owner decides
-   whether to keep the new file, and the row records that.
+   whether to keep the new file; its date goes in `mismatch_accepted`.
 4. **Tell, then delete.** The project that held the file is told the id by
    `SendMessage`. It changes its references to `--id <slug>`. The owner of the
    folder deletes the copy: `server` for `~/research/`, the project for its own
-   `data/`.
+   `data/`. The date the holder was told goes in `told`; until then
+   `scripts/check_records.py` warns.
 
 ## First batch: 15 documents, 39 MB on the server
 
-| Id (proposed) | Server copy | Source URL |
-|---|---|---|
-| `edmonton-annual-report-2007` | `research/alberta-regional-viz/spending_jumps_2026-10-10/edm_2007_annual.pdf` | Wayback of `www.edmonton.ca/city_government/documents/2007-Annual-Report.pdf`; **timestamp not recorded** |
-| `edmonton-annual-report-2021`, `-2022` | same folder, `edm_<year>_annual.pdf` | Wayback of `www.edmonton.ca/sites/default/files/public-files/<year>FinancialAnnualReport.pdf`; **timestamp not recorded** |
-| `edmonton-annual-report-2009` | `research/alberta-regional-viz/edmonton_2009_annual_report.pdf` | `web.archive.org/web/2011id_/http://www.edmonton.ca/city_government/documents/2009_Financial_and_Operational_Annual_Report(1).pdf` |
-| `calgary-annual-report-2009` | `research/alberta-regional-viz/calgary_2009_annual_report.pdf` | `web.archive.org/web/2012id_/http://www.calgary.ca/CA/fs/Documents/Plans-Budgets-and-Financial-Reports/Annual-Reports/Annual-Report-2009.pdf` |
-| `calgary-annual-report-2016`, `-2022` to `-2025` | `spending_jumps_2026-10-10/cal_<year>_annual.pdf` | calgary.ca; path patterns in that folder's README, **host prefix abbreviated** |
-| `chc-annual-report-2022` | `spending_jumps_2026-10-10/chc_2022_annual.pdf` | **not recorded** |
-| `alberta-fcss-overview-2008` | `spending_jumps_2026-10-10/fcss_2008_overview.pdf` | open.alberta.ca, **exact URL not recorded** |
-| `alberta-ma-advisory-1998-issue2`, `alberta-ma-advisory-1999-issue6` | `research/alberta-regional-viz/equalization_basis_2026-11-20/src/ma_advisory_aspects_issue*.pdf` | **not checked yet** |
-| `edmonton-historical-tax-rates-2026` | `research/edmonton-tax-viz/human_verification/sources/COE_Historical_Tax_Rates_2026-11-24.pdf` | **not checked yet** |
+All 15 have a row in the private repo's `handover.csv` (2026-12-01): 12 from
+`alberta-regional-viz` (annual reports for Edmonton 2007, 2009, 2021 and 2022
+and Calgary 2009, 2016 and 2022 to 2025, Calgary Housing Company 2022, the
+Alberta FCSS 2008 overview, and two Municipal Affairs *Advisory Aspects*
+issues), and the City of Edmonton historical tax-rate table from
+`edmonton-tax-viz`.
 
-Wayback URLs with a year-only timestamp (`2011id_`) resolve to the nearest
-capture. That may not be the capture the server fetched, so step 3's hash
-check may flag those files.
+How the source URLs were pinned:
+- **14 are Wayback `id_` URLs at a capture whose bytes equal the server
+  copy.** The capture's SHA-1 digest in the Wayback CDX index equals the
+  server file's SHA-1. `alberta-regional-viz` found 10 of them; this session
+  re-checked those 10 and found the other 4 (2026-12-01). Each URL is a
+  matching capture, not necessarily the one first fetched. A bare-year URL
+  such as `2012id_` would have been unsafe: for Calgary 2009, only the 2017
+  capture matches.
+- **The tax-rate table has its live URL** (`edmonton-tax-viz` fetched it
+  2026-11-24), and there is no 2026 Wayback capture. The City updates this
+  file, so a new download may differ. Copy the server file instead, or accept
+  the newer one with `mismatch_accepted`.
 
 Not in this batch: the StatCan reference guide in
 `q1_boundary_audit_2026-10-03/` (outside the scope above).
@@ -103,20 +112,25 @@ Not in this batch: the StatCan reference guide in
 
 1. **The 30 equalized assessment reports** (`alberta-regional-viz/data/raw/equalized/`,
    39 MB). They fit the scope, but that project's `src/fetch_equalized.py`
-   downloads them and `src/parse_equalized.py` reads them from that folder.
-   Moving them means its pipeline fetches from here. Proposed: a second
-   batch, after asking `alberta-regional-viz`.
-2. **Missing URLs** (CHC, FCSS, the Calgary host, the Edmonton Wayback
-   timestamps, the 3 unchecked files): ask the sessions that downloaded them
-   before the laptop step. Any URL they can't supply is found by searching on
-   the laptop.
+   downloads them and `src/parse_equalized.py` reads pdfplumber word boxes
+   from them, which plain text can't replace. `alberta-regional-viz`'s view
+   (2026-12-01): it keeps its own PDFs; this index may hold a text copy for
+   search, under the same URLs and sha256. That would be index only, with
+   nothing deleted. The owner decides.
+2. ~~Missing URLs~~: all found 2026-12-01 (above).
 
-## Tests the build adds
+## Guards
 
-- `src/ingest_pdf.py` refuses a slug without `--url`, and an id that is
-  neither digits nor a valid slug.
-- `scripts/check_records.py` errors when an ingested document's sha256 differs
-  from its `handover.csv` row.
-- Search finds a `web` document by text and title, and `--id <slug>` shows its
-  `source_url`.
-- `--recheck` upgrades a manifest with the pre-2026-12 header.
+Each was checked by breaking the code it guards and watching it fail (2026-12-01).
+- `test_web_document_is_ingested_with_its_slug_url_and_route_w`,
+  `test_id_and_url_that_do_not_belong_together_are_refused`: `src/ingest_pdf.py`.
+- `test_recheck_upgrades_the_pre_source_header`, `test_ocr_check_rows_are_read_for_slug_ids`.
+- `test_web_document_is_found_by_text_title_and_slug_with_its_url`,
+  `test_id_source_and_url_that_disagree_fail_the_build`,
+  `test_escribe_row_with_a_url_fails_the_build`: build and search.
+- `test_ingested_file_that_differs_from_the_server_copy_fails_until_accepted`,
+  `test_ingested_url_that_differs_from_the_handover_fails`,
+  `test_handed_over_document_not_ingested_warns_with_the_laptop_command`,
+  `test_handed_over_document_matching_the_server_copy_passes_and_waits_on_told`,
+  `test_web_row_with_an_escribe_id_fails`, `test_wanted_rows_with_slug_ids_are_read`:
+  `scripts/check_records.py`.

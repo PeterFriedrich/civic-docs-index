@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import check_records as cr  # noqa: E402
 
-FIELDS = "document_id,title,sha256,bytes,pages,text_bytes,scanned,word_per_line,route,obtained,ingested,text_source,ocr_confirmed\n"
+FIELDS = "document_id,title,sha256,bytes,pages,text_bytes,scanned,word_per_line,route,obtained,ingested,text_source,ocr_confirmed,source,source_url\n"
 PDF = b"%PDF-1.4 fixture"
 SHA = hashlib.sha256(PDF).hexdigest()
 REAL_KNOWN = dict(cr.KNOWN)
@@ -28,7 +28,7 @@ GOOD = _wanted(("1", "fetched 2026-11-27, `text/1.txt`; told 2026-11-28"),
 
 def _row(i, scanned, source=None, confirmed=""):
     source = source or ("pdf" if scanned == "0" else "none")
-    return f"{i},T,{SHA},1,1,1,{scanned},0,C,d,d,{source},{confirmed}\n"
+    return f"{i},T,{SHA},1,1,1,{scanned},0,C,d,d,{source},{confirmed},escribe,\n"
 
 
 def _root(tmp_path, rows=(("1", "0"), ("2", "1")), texts=("1",), pdfs=None):
@@ -213,3 +213,58 @@ def test_confirm_requested_for_a_text_layer_document_fails(tmp_path):
     wanted = "| 1 | t | r | w | d | fetched 2026-11-24; text/1.txt; told 2026-11-25; confirm requested 2026-11-29 |\n"
     errors, _ = cr.check(_root(tmp_path), wanted)
     assert errors == ["1: WANTED.md asks for an OCR confirm, manifest says text_source=pdf"]
+
+
+H_URL = "https://www.calgary.ca/content/dam/www/cfod/finance/documents/Finance-2023-Annual-Report.pdf"
+H_ID = "calgary-annual-report-2023"
+
+
+def _handover(tmp_path, ingested_sha=SHA, server_sha=SHA, accepted="", told="", url=H_URL, ingested=True):
+    root = _root(tmp_path)
+    if ingested:
+        with (root / "manifest.csv").open("a") as f:
+            f.write(f"{H_ID},T,{ingested_sha},1,1,1,0,0,W,d,d,pdf,,web,{url}\n")
+        (root / "text" / f"{H_ID}.txt").write_text("=== page 1 ===\nx\n")
+    (root / cr.HANDOVER).write_text(",".join(cr.HANDOVER_FIELDS) + "\n"
+                                    f"{H_ID},Calgary 2023,{H_URL},/home/opc/research/x.pdf,alberta-regional-viz,"
+                                    f"{server_sha},1,{accepted},{told}\n")
+    return cr.check(root, GOOD)
+
+
+def test_handed_over_document_matching_the_server_copy_passes_and_waits_on_told(tmp_path):
+    errors, warnings = _handover(tmp_path)
+    assert errors == [] and warnings == [f"{H_ID}: ingested, but alberta-regional-viz isn't told yet "
+                                         "(then server deletes /home/opc/research/x.pdf; write the date in told)"]
+    assert _handover(tmp_path / "b", told="2026-12-02") == ([], [])
+
+
+def test_handed_over_document_not_ingested_warns_with_the_laptop_command(tmp_path):
+    errors, [w] = _handover(tmp_path, ingested=False)
+    assert errors == [] and f"--id {H_ID} --url '{H_URL}'" in w
+    errors, _ = _handover(tmp_path / "b", ingested=False, told="2026-12-02")
+    assert errors == [f"{H_ID}: {cr.HANDOVER} has mismatch_accepted/told but it is not in manifest.csv"]
+
+
+def test_ingested_file_that_differs_from_the_server_copy_fails_until_accepted(tmp_path):
+    errors, _ = _handover(tmp_path, server_sha="0" * 64)
+    assert len(errors) == 1 and "is not the server copy" in errors[0]
+    assert _handover(tmp_path / "b", server_sha="0" * 64, accepted="2026-12-02", told="2026-12-02") == ([], [])
+    errors, _ = _handover(tmp_path / "c", accepted="2026-12-02", told="2026-12-02")
+    assert errors == [f"{H_ID}: mismatch_accepted is set but the sha256 matches; clear it"]
+
+
+def test_ingested_url_that_differs_from_the_handover_fails(tmp_path):
+    errors, _ = _handover(tmp_path, url=H_URL.replace("2023", "2024"), told="2026-12-02")
+    assert len(errors) == 1 and "manifest source_url" in errors[0]
+
+
+def test_web_row_with_an_escribe_id_fails(tmp_path):
+    root = _root(tmp_path)
+    with (root / "manifest.csv").open("a") as f:
+        f.write(f"7,T,{SHA},1,1,1,1,0,W,d,d,none,,web,{H_URL}\n")
+    errors, _ = cr.check(root, GOOD)
+    assert errors == ["7: a web document's id is a slug like edmonton-annual-report-2022, got '7'"]
+
+
+def test_wanted_rows_with_slug_ids_are_read():
+    assert cr.wanted_rows(_wanted((H_ID, "later"))) == {H_ID: "later"}

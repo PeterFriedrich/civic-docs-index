@@ -24,6 +24,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from src.ingest_pdf import id_problem
+
 REPO = Path(__file__).resolve().parent.parent
 ROOT = REPO / "data" / "raw" / "private"
 INDEX = REPO / "data" / "processed" / "index.sqlite"
@@ -98,9 +100,10 @@ def read_inputs(root: Path) -> tuple[list[dict], dict[str, dict], dict[str, str]
     manifest = {}
     with (root / "manifest.csv").open(newline="", encoding="utf-8") as f:
         rows = csv.DictReader(f)
-        if "text_source" not in (rows.fieldnames or []):
-            raise BuildError("manifest.csv has the header from before text_source: "
-                             "run python -m src.ingest_pdf --recheck on the laptop to upgrade it")
+        for col in ("text_source", "source"):
+            if col not in (rows.fieldnames or []):
+                raise BuildError(f"manifest.csv has the header from before {col}: "
+                                 "run python -m src.ingest_pdf --recheck to upgrade it")
         for n, r in enumerate(rows, 2):
             if r["document_id"] in manifest:
                 errors.append(f"manifest.csv line {n}: duplicate document_id {r['document_id']}")
@@ -109,6 +112,8 @@ def read_inputs(root: Path) -> tuple[list[dict], dict[str, dict], dict[str, str]
             elif r.get("text_source") not in SOURCES or (r["text_source"] == "pdf") != (r["scanned"] == "0") \
                     or (r["ocr_confirmed"] and r["text_source"] != "ocr"):
                 errors.append(f"manifest.csv line {n}: bad text_source/ocr_confirmed for {r['document_id']}")
+            elif problem := id_problem(r["document_id"], r["source"], r["source_url"]):
+                errors.append(f"manifest.csv line {n}: {problem}")
             else:
                 manifest[r["document_id"]] = r
     texts = {p.stem: p.read_text(encoding="utf-8") for p in (root / "text").glob("*.txt")} if (root / "text").is_dir() else {}
@@ -161,7 +166,7 @@ def build(root: Path = ROOT, index: Path = INDEX) -> dict:
             CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE documents(document_id TEXT PRIMARY KEY, title TEXT, status TEXT NOT NULL,
                                    pages INTEGER, word_per_line INTEGER, in_catalogue INTEGER NOT NULL,
-                                   ocr_confirmed TEXT);
+                                   ocr_confirmed TEXT, source_url TEXT);
             CREATE TABLE appearances(document_id TEXT, meeting_id TEXT, date TEXT, meeting TEXT,
                                      PRIMARY KEY(document_id, meeting_id));
             CREATE TABLE report_numbers(report TEXT, document_id TEXT, PRIMARY KEY(report, document_id));
@@ -171,10 +176,10 @@ def build(root: Path = ROOT, index: Path = INDEX) -> dict:
         for doc_id, title in titles.items():
             r = manifest.get(doc_id)
             status = "not_acquired" if r is None else SOURCES[r["text_source"]]
-            db.execute("INSERT INTO documents VALUES (?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO documents VALUES (?,?,?,?,?,?,?,?)",
                        (doc_id, title, status, int(r["pages"]) if r else None,
                         int(r["word_per_line"]) if r else None, int(doc_id in in_catalogue),
-                        (r["ocr_confirmed"] or None) if r else None))
+                        (r["ocr_confirmed"] or None) if r else None, (r["source_url"] or None) if r else None))
             db.execute("INSERT INTO titles_fts VALUES (?,?)", (title, doc_id))
             db.executemany("INSERT OR IGNORE INTO report_numbers VALUES (?,?)",
                            [(rep, doc_id) for rep in report_numbers(title)])

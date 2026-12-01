@@ -22,14 +22,14 @@ A searchable index of civic documents, starting with Edmonton's eSCRIBE council 
 - `docs/WEB_CACHE_BUSTING.md` — **read when the project first ships a web page**, or before touching the build step that stamps asset URLs.
 - `docs/CLAUDE_WEB.md` — **read before a Claude web research chat**: the generated brief (`scripts/make_brief.py`), claude.ai Project sync, the reply format. `docs/SCOPE.md` is its one hand-kept input. **A PR that changes a synced file (`docs/BRIEF.md`, `docs/SPEC_*.md`, `docs/ARCHITECTURE.md`, `data/DATA.md`) opens its description with "After merge: press Sync in the claude.ai Project." and the changed synced paths, one per line** — the web side cannot notice it is stale, and the owner syncs by ticking paths. Asked "what do I sync?", answer with the paths first.
 - `docs/COPIER.md` — **read before pulling template changes** (`copier update`) or starting a project from the template.
-- `session-summary/` — session handoff notes. Read the latest before starting work; older ones live in `session-summary/archive/` (don't bulk-read them).
+- `session-summary/` — session handoff notes. **`git fetch` first**: if local master is behind `origin/master`, pull before choosing the newest handoff — a handoff that landed only on origin is the one you need, and a local copy can be dozens of PRs stale. Read the latest before starting work; older ones live in `session-summary/archive/` (don't bulk-read them).
 - `docs/SPEC_search.md` — the search index and JSON command line (v1). **Read before building or changing `src/build_index.py`, `src/search.py` or the index schema.**
 - `docs/SPEC_other_sources.md` — documents from outside eSCRIBE (proposed 2026-12-01): slug ids, `source_url`, the handover from other projects. **Read before ingesting a non-eSCRIBE document or changing the manifest header.**
 - <`docs/SPEC_*.md`, `docs/ARCHITECTURE.md`, `docs/RUNBOOK.md` … add as they are written, one line each, with WHEN to read it>
 
 ## Token Efficiency
 - **Never `Read` raw data files** (`.geojson`/`.csv`/large `.json`) — inspect via a small python summary instead. See `docs/TOKEN_EFFICIENCY.md`.
-- Read only the **latest** session summary; keep the 3 most recent at top level, archive older — enforced by `tests/test_loaded_path.py`.
+- Read only the **latest** session summary for your role; keep the 3 most recent **per role** at top level, archive older — enforced by `tests/test_loaded_path.py`. A second session on a worktree (`<repo>-<role>`) ends its handoff names with `-<role>`, and the role is listed in that test's `ROLES`.
 
 ## Session Management
 - **At session start, run `gh issue list --state open` — nothing pushes these to a model.** Automated reports file GitHub issues that email the owner and nobody else; a session sees them solely by going to look. ⚠️ **A working guard on a channel nobody reads is the standing failure mode** — treat an unread report as a finding, not as background.

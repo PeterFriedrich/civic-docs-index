@@ -24,6 +24,7 @@ A searchable index of civic documents, starting with Edmonton's eSCRIBE council 
 - `docs/COPIER.md` — **read before pulling template changes** (`copier update`) or starting a project from the template.
 - `session-summary/` — session handoff notes. Read the latest before starting work; older ones live in `session-summary/archive/` (don't bulk-read them).
 - `docs/SPEC_search.md` — the search index and JSON command line (v1). **Read before building or changing `src/build_index.py`, `src/search.py` or the index schema.**
+- `docs/SPEC_other_sources.md` — documents from outside eSCRIBE (proposed 2026-12-01): slug ids, `source_url`, the handover from other projects. **Read before ingesting a non-eSCRIBE document or changing the manifest header.**
 - <`docs/SPEC_*.md`, `docs/ARCHITECTURE.md`, `docs/RUNBOOK.md` … add as they are written, one line each, with WHEN to read it>
 
 ## Token Efficiency

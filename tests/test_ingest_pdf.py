@@ -316,3 +316,19 @@ def test_recheck_upgrades_the_pre_source_header(tmp_path, capsys):
 def test_ocr_check_rows_are_read_for_slug_ids():
     md = "| 295439 | 2026-12-02 | five rates |\n| chc-annual-report-2022 | 2026-12-03 | totals |\n"
     assert ingest_pdf.ocr_check_dates(md) == {"295439": ["2026-12-02"], "chc-annual-report-2022": ["2026-12-03"]}
+
+
+@pytest.mark.parametrize("doc_id", ["edmonton", "edmonton-2022-", "edmonton--2022", "-edmonton-2022"])
+def test_slug_needs_single_hyphens_between_words(tmp_path, doc_id):
+    assert ingest_pdf.id_problem(doc_id, "web", URL)
+    assert ingest_pdf.id_problem("edmonton-annual-report-2022", "web", URL) is None
+
+
+def test_same_file_under_another_url_is_refused(tmp_path, capsys):
+    src = write(tmp_path, make_pdf(["alpha"]))
+    root = tmp_path / "private"
+    args = [str(src), "--id", "edmonton-annual-report-2022", "--root", str(root), "--url"]
+    assert ingest_pdf.main(args + [URL]) == 0
+    assert ingest_pdf.main(args + [URL.replace("2022F", "2022-F")]) == 1
+    assert "already ingested from" in capsys.readouterr().out
+    assert [r["source_url"] for r in manifest(root)] == [URL]

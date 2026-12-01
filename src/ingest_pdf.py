@@ -66,8 +66,10 @@ PREVIOUS_FIELDS = FIELDS[:11]  # before 2026-11-28; --recheck upgrades it
 PRE_SOURCE_FIELDS = FIELDS[:13]  # before 2026-12-01; --recheck upgrades it
 OCR_CHECKS = "ocr_checks.md"
 DOCUMENT_ID = re.compile(r"[0-9]+")
-SLUG = re.compile(r"[a-z][a-z0-9-]*")
-ANY_ID = r"[0-9]+|[a-z][a-z0-9-]*"
+# <publisher>-<kind>-<year>: at least one hyphen, none doubled or trailing, so a plain word is never an id.
+SLUG_PATTERN = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)+"
+SLUG = re.compile(SLUG_PATTERN)
+ANY_ID = r"[0-9]+|" + SLUG_PATTERN
 
 
 def id_problem(doc_id: str, source: str, url: str) -> str | None:
@@ -207,6 +209,9 @@ def ingest(file: Path, doc_id: str, root: Path, title: str, route: str, obtained
     prior = [r for r in rows if r["document_id"] == doc_id]
     if prior:
         if prior[0]["sha256"] == result["sha256"]:
+            if prior[0].get("source_url", "") != source_url:
+                return {"document_id": doc_id, "status": "refused",
+                        "reason": [f"already ingested from {prior[0]['source_url']!r}, not {source_url!r}"]}
             return {"document_id": doc_id, "status": "already ingested"}
         return {
             "document_id": doc_id,

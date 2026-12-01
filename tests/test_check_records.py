@@ -240,7 +240,7 @@ def test_handed_over_document_matching_the_server_copy_passes_and_waits_on_told(
 
 def test_handed_over_document_not_ingested_warns_with_the_laptop_command(tmp_path):
     errors, [w] = _handover(tmp_path, ingested=False)
-    assert errors == [] and f"--id {H_ID} --url '{H_URL}'" in w
+    assert errors == [] and f"--id {H_ID} --url {H_URL} --title 'Calgary 2023'" in w
     errors, _ = _handover(tmp_path / "b", ingested=False, told="2026-12-02")
     assert errors == [f"{H_ID}: {cr.HANDOVER} has mismatch_accepted/told but it is not in manifest.csv"]
 
@@ -268,3 +268,21 @@ def test_web_row_with_an_escribe_id_fails(tmp_path):
 
 def test_wanted_rows_with_slug_ids_are_read():
     assert cr.wanted_rows(_wanted((H_ID, "later"))) == {H_ID: "later"}
+
+
+def test_laptop_command_survives_an_apostrophe_in_the_title(tmp_path):
+    import shlex
+    root, title = _root(tmp_path), "City of Edmonton's 2009 Report"
+    url = "https://web.archive.org/web/20120508233632id_/http://www.edmonton.ca/x(1).pdf"
+    (root / cr.HANDOVER).write_text(",".join(cr.HANDOVER_FIELDS) + "\n"
+                                    f'{H_ID},"{title}",{url},/p.pdf,h,{SHA},1,,\n')
+    _, [w] = cr.check(root, GOOD)
+    argv = shlex.split(w[w.index("python -m"):].rstrip(")"))
+    assert argv[argv.index("--title") + 1] == title and argv[argv.index("--url") + 1] == url
+
+
+def test_header_without_source_url_asks_for_recheck(tmp_path):
+    root = _root(tmp_path)
+    m = root / "manifest.csv"
+    m.write_text(m.read_text().replace(",source_url\n", "\n", 1))
+    assert cr.check(root, GOOD) == (["manifest.csv has the header from before source_url: run python -m src.ingest_pdf --recheck"], [])

@@ -37,7 +37,8 @@ TEXT_DIR = "text"
 
 
 def ensure_index(root: Path, index: Path) -> bool:
-    """Rebuild when the index is missing, built from another root, or an input changed since. True when it rebuilt."""
+    """Rebuild when the index is missing, built from another root or by code with another schema, or an input
+    changed since. True when it rebuilt."""
     if not (root / "manifest.csv").exists():
         raise FileNotFoundError(f"no {root}/manifest.csv (private repo not cloned?)")
     if index.exists():
@@ -45,7 +46,7 @@ def ensure_index(root: Path, index: Path) -> bool:
             meta = dict(sqlite3.connect(f"file:{index}?mode=ro", uri=True).execute("SELECT key, value FROM meta"))
         except sqlite3.Error:
             meta = {}
-        if meta.get("root") == str(root.resolve()) and build_index.newest_input(root) <= float(meta.get("newest_input", "inf")):
+        if meta.get("root") == str(root.resolve()) and meta.get("schema") == build_index.SCHEMA and build_index.newest_input(root) <= float(meta.get("newest_input", "inf")):
             return False
     build_index.build(root, index)
     return True

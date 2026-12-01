@@ -141,7 +141,8 @@ The output is a single JSON object:
   file or the catalogue changed since the last build, so a `git pull` of new
   text is picked up with no extra step. The build stamps the newest input mtime
   it saw *before* reading, and the root it read, in `meta`; a file written
-  during a build, or a different `--root`, triggers the next rebuild. `index_rebuilt_now` says when it did. The build
+  during a build, a different `--root`, or an index whose `meta.schema` is not
+  `build_index.SCHEMA` (built by older code) triggers the next rebuild. `index_rebuilt_now` says when it did. The build
   takes 1.1 s, so this stays.
 
 ## Guards (tests before the build is called done)

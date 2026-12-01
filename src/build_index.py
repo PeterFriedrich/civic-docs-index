@@ -33,6 +33,8 @@ CATALOGUE = Path("catalogue") / "titles_2017-2025.jsonl"
 
 # remove_diacritics 2 needs SQLite 3.27; this box has 3.26.
 TOKENIZE = "porter unicode61 remove_diacritics 1"
+# Bump when the tables change, so src/search.py rebuilds an index built by older code.
+SCHEMA = "2"  # 2: documents.source_url (2026-12-01)
 # manifest text_source -> documents.status. "ocr" stays distinct so callers know the
 # numbers came from OCR, unconfirmed until ocr_confirmed has a date.
 SOURCES = {"pdf": "text", "ocr": "ocr", "none": "scan"}
@@ -100,7 +102,7 @@ def read_inputs(root: Path) -> tuple[list[dict], dict[str, dict], dict[str, str]
     manifest = {}
     with (root / "manifest.csv").open(newline="", encoding="utf-8") as f:
         rows = csv.DictReader(f)
-        for col in ("text_source", "source"):
+        for col in ("text_source", "source", "source_url"):
             if col not in (rows.fieldnames or []):
                 raise BuildError(f"manifest.csv has the header from before {col}: "
                                  "run python -m src.ingest_pdf --recheck to upgrade it")
@@ -112,7 +114,7 @@ def read_inputs(root: Path) -> tuple[list[dict], dict[str, dict], dict[str, str]
             elif r.get("text_source") not in SOURCES or (r["text_source"] == "pdf") != (r["scanned"] == "0") \
                     or (r["ocr_confirmed"] and r["text_source"] != "ocr"):
                 errors.append(f"manifest.csv line {n}: bad text_source/ocr_confirmed for {r['document_id']}")
-            elif problem := id_problem(r["document_id"], r["source"], r["source_url"]):
+            elif problem := id_problem(r["document_id"], r["source"] or "", r["source_url"] or ""):
                 errors.append(f"manifest.csv line {n}: {problem}")
             else:
                 manifest[r["document_id"]] = r
@@ -205,7 +207,7 @@ def build(root: Path = ROOT, index: Path = INDEX) -> dict:
             raise BuildError(f"read/written mismatch (expected, written): {gaps}")
         built = datetime.datetime.now().isoformat(timespec="seconds")
         db.executemany("INSERT INTO meta VALUES (?,?)",
-                       [("built", built), ("root", str(root.resolve())), ("newest_input", repr(newest)),
+                       [("built", built), ("root", str(root.resolve())), ("newest_input", repr(newest)), ("schema", SCHEMA),
                         ("read", json.dumps(counts)), ("written", json.dumps(written))])
         db.commit()
         db.close()

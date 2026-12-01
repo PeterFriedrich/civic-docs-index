@@ -383,3 +383,20 @@ def test_escribe_row_with_a_url_fails_the_build(tmp_path):
     m.write_text(m.read_text().replace("pdf,,escribe,\n", f"pdf,,escribe,{WEB_URL}\n", 1))
     with pytest.raises(build_index.BuildError, match="an eSCRIBE document has no source_url"):
         build_index.build(root, tmp_path / "i.sqlite")
+
+
+def test_index_from_older_code_is_rebuilt(tmp_path):
+    root, index = _root(tmp_path), tmp_path / "i.sqlite"
+    build_index.build(root, index)
+    db = _db(index)
+    db.execute("DELETE FROM meta WHERE key='schema'")  # what an index built before the schema key looks like
+    db.commit()
+    db.close()
+    assert search.ensure_index(root, index) is True
+    assert search.ensure_index(root, index) is False
+
+
+def test_short_manifest_row_is_a_build_error_not_a_crash(tmp_path):
+    root = _with_web_doc(tmp_path, "calgary-annual-report-2023,T,s,1,1,1,0,0,W,d,d,pdf,,web\n")
+    with pytest.raises(build_index.BuildError, match="needs the URL it was fetched from"):
+        build_index.build(root, tmp_path / "i.sqlite")

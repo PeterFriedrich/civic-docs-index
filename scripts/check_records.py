@@ -44,6 +44,7 @@ import argparse
 import csv
 import hashlib
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -73,7 +74,7 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
     with (root / "manifest.csv").open(newline="", encoding="utf-8") as f:
         rows = csv.DictReader(f)
-        for col in ("text_source", "source"):
+        for col in ("text_source", "source", "source_url"):
             if col not in (rows.fieldnames or []):
                 return [f"manifest.csv has the header from before {col}: run python -m src.ingest_pdf --recheck"], []
         manifest = {r["document_id"]: r for r in rows}
@@ -83,7 +84,7 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
     log = root / OCR_CHECKS
     checks = ocr_check_dates(log.read_text(encoding="utf-8")) if log.exists() else {}
     for doc_id, r in manifest.items():
-        if problem := id_problem(doc_id, r["source"], r["source_url"]):
+        if problem := id_problem(doc_id, r["source"] or "", r["source_url"] or ""):
             errors.append(f"{doc_id}: {problem}")
         has_text, source = doc_id in texts, r["text_source"]
         if source not in ("pdf", "ocr", "none"):
@@ -173,7 +174,7 @@ def check_handover(root: Path, manifest: dict[str, dict]) -> tuple[list[str], li
             errors.append(f"{doc_id}: listed twice in {HANDOVER}")
             continue
         seen.add(doc_id)
-        if problem := id_problem(doc_id, "web", h["source_url"]):
+        if problem := id_problem(doc_id, "web", h["source_url"] or ""):
             errors.append(f"{doc_id}: {HANDOVER}: {problem}")
             continue
         r = manifest.get(doc_id)
@@ -183,7 +184,7 @@ def check_handover(root: Path, manifest: dict[str, dict]) -> tuple[list[str], li
             else:
                 warnings.append(f"{doc_id}: handed over, not ingested yet (owner, on the laptop: download "
                                 f"{h['source_url']}, then python -m src.ingest_pdf FILE --id {doc_id} "
-                                f"--url '{h['source_url']}' --title '{h['title']}')")
+                                f"--url {shlex.quote(h['source_url'])} --title {shlex.quote(h['title'])})")
             continue
         if r["source_url"] != h["source_url"]:
             errors.append(f"{doc_id}: manifest source_url {r['source_url']} is not {HANDOVER}'s {h['source_url']}")

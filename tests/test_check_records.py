@@ -286,3 +286,33 @@ def test_header_without_source_url_asks_for_recheck(tmp_path):
     m = root / "manifest.csv"
     m.write_text(m.read_text().replace(",source_url\n", "\n", 1))
     assert cr.check(root, GOOD) == (["manifest.csv has the header from before source_url: run python -m src.ingest_pdf --recheck"], [])
+
+
+def _server_route(root, doc_id):
+    m = root / "manifest.csv"
+    m.write_text("".join(l.replace(",C,", ",S,") if l.startswith(f"{doc_id},") else l
+                         for l in m.read_text().splitlines(keepends=True)))
+    return root
+
+
+def test_server_holding_only_its_route_s_pdfs_passes(tmp_path):
+    root = _server_route(_root(tmp_path, pdfs={"2": PDF}), "2")
+    assert cr.check(root, GOOD) == ([], [])
+
+
+def test_laptop_without_route_s_pdfs_passes(tmp_path):
+    root = _server_route(_root(tmp_path, pdfs={"1": PDF}), "2")
+    assert cr.check(root, GOOD) == ([], [])
+
+
+def test_missing_pdf_of_a_held_route_group_fails(tmp_path):
+    root = _root(tmp_path, rows=(("1", "0"), ("2", "1"), ("4", "1")), pdfs={"2": PDF})
+    root = _server_route(_server_route(root, "2"), "4")
+    errors, _ = cr.check(root, GOOD)
+    assert errors == ["4: no pdfs/4.pdf"]
+
+
+def test_route_s_pdf_hash_mismatch_fails(tmp_path):
+    root = _server_route(_root(tmp_path, pdfs={"2": PDF + b"x"}), "2")
+    errors, _ = cr.check(root, GOOD)
+    assert errors == ["2: pdfs/2.pdf sha256 differs from manifest.csv"]

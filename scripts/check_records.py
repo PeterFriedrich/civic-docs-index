@@ -18,8 +18,10 @@ against it:
   5. A text file's ``word_per_line`` flag matches its text, re-measured with
      ``src.ingest_pdf.word_per_line``. A hand-replaced or re-extracted file with a
      stale flag fails, so the one-word-per-line TODO closes only on the data.
-  6. Where ``pdfs/`` exists (the laptop only; it is gitignored), each manifest
-     row's PDF is there and its sha256 matches.
+  6. Each PDF in ``pdfs/`` (gitignored) matches its manifest row's sha256. PDFs
+     stay on the machine that fetched them: route ``S`` on the server, every
+     other route on the laptop. So a group (``S``, or the rest) whose PDFs are
+     partly here must be wholly here; a group with none here is not checked.
   7. An ``ocr_confirmed`` date belongs to an OCR row and is the newest date of
      that id's rows in ``ocr_checks.md`` (what the owner compared), so a
      confirmation always has its record. A WANTED status ``confirm requested``
@@ -55,6 +57,7 @@ from src.ingest_pdf import ANY_ID, OCR_CHECKS, id_problem, ocr_check_dates, word
 KNOWN: dict[str, tuple[str, str]] = {}
 
 ROW = re.compile(rf"^\| ({ANY_ID}) \|.*\| ([^|]*) \|$")
+SERVER_ROUTE = "S"  # fetched on the server (web documents only); its PDFs are kept there
 HANDOVER = "handover.csv"
 HANDOVER_FIELDS = ["document_id", "title", "source_url", "server_path", "holder", "sha256", "bytes",
                    "mismatch_accepted", "told"]
@@ -148,10 +151,12 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
 
     pdfs = root / "pdfs"
     if pdfs.is_dir():
+        held = {r["route"] == SERVER_ROUTE for i, r in manifest.items() if (pdfs / f"{i}.pdf").exists()}
         for doc_id, r in manifest.items():
             p = pdfs / f"{doc_id}.pdf"
             if not p.exists():
-                errors.append(f"{doc_id}: no pdfs/{doc_id}.pdf")
+                if (r["route"] == SERVER_ROUTE) in held:
+                    errors.append(f"{doc_id}: no pdfs/{doc_id}.pdf")
             elif hashlib.sha256(p.read_bytes()).hexdigest() != r["sha256"]:
                 errors.append(f"{doc_id}: pdfs/{doc_id}.pdf sha256 differs from manifest.csv")
     return errors, warnings

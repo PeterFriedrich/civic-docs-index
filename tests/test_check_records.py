@@ -295,19 +295,23 @@ def _server_route(root, doc_id):
     return root
 
 
-def test_server_holding_only_its_route_s_pdfs_passes(tmp_path):
+def test_server_holding_a_route_s_pdf_warns_until_the_laptop_has_it(tmp_path):
     root = _server_route(_root(tmp_path, pdfs={"2": PDF}), "2")
-    assert cr.check(root, GOOD) == ([], [])
+    errors, warnings = cr.check(root, GOOD)
+    assert errors == []
+    assert len(warnings) == 1 and warnings[0].startswith("2: PDF held on the server until the laptop has it")
 
 
-def test_laptop_without_route_s_pdfs_passes(tmp_path):
+def test_laptop_missing_a_route_s_pdf_warns_with_the_command(tmp_path):
     root = _server_route(_root(tmp_path, pdfs={"1": PDF}), "2")
-    assert cr.check(root, GOOD) == ([], [])
+    errors, warnings = cr.check(root, GOOD)
+    assert errors == []
+    assert len(warnings) == 1 and "PDF not on the laptop yet" in warnings[0] and "--id 2" in warnings[0]
 
 
-def test_missing_pdf_of_a_held_route_group_fails(tmp_path):
-    root = _root(tmp_path, rows=(("1", "0"), ("2", "1"), ("4", "1")), pdfs={"2": PDF})
-    root = _server_route(_server_route(root, "2"), "4")
+def test_laptop_missing_a_laptop_route_pdf_fails(tmp_path):
+    root = _root(tmp_path, rows=(("1", "0"), ("2", "1"), ("4", "1")), pdfs={"1": PDF})
+    root = _server_route(root, "2")
     errors, _ = cr.check(root, GOOD)
     assert errors == ["4: no pdfs/4.pdf"]
 

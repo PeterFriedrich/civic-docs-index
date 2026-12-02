@@ -38,7 +38,7 @@ single `curl` with a browser user agent on 2026-07-07).
 | C | Open the link in the owner's browser; a watcher picks the PDF up from the download folder | one click | no |
 | D | A small Firefox extension that downloads the attachment links on an agenda page the owner has open (`downloads.download()`) | one click per agenda | no |
 | E | Ask the publisher whether a sanctioned bulk or API route exists | one message | n/a |
-| S | `curl` on the server, for documents from outside eSCRIBE only (added 2026-12-02; eSCRIBE PDFs get a 403 here) | none | yes |
+| S | `curl` on the server, for documents from outside eSCRIBE only (added 2026-12-02; eSCRIBE PDFs get a 403 here); the PDF then moves to the laptop | none | yes |
 
 Order: C first. It is what the owner already does by hand, it needs no
 automated request, and it yields the first real PDFs to measure. Its open
@@ -197,15 +197,17 @@ page headers, and on good files it drops up to 9% of the words (236515,
 4785) and rotated text.
 
 **Web documents on the server (2026-12-02, owner).** A document from outside
-eSCRIBE whose site the server reaches is downloaded and ingested on the
-server, route `S`, into the same private repo and manifest; the commit is
-pushed from here and the laptop gets the text by `git pull`. Its PDF stays in
-the server's gitignored `pdfs/`, as the laptop's do there: no copy off the
-box. The records guard (`scripts/check_records.py` rule 6) checks each
-machine for its own group, route `S` on the server and every other route on
-the laptop. eSCRIBE stays on the laptop. First run: bylaws 19626 (a Wayback
-copy; edmonton.ca now returns 404) and 19627, and the 2026 Waste Services
-Utility Rate Filing, for `edmonton-tax-viz`'s utility cost work.
+eSCRIBE whose site the server reaches is downloaded and its text extracted on
+the server, route `S`, into the same private repo and manifest; the commit is
+pushed from here. PDFs still live long-term only on the laptop, because the
+server's disk is small. The server copy in its gitignored `pdfs/` is
+temporary: the owner downloads the same `source_url` on the laptop and runs
+the same `src.ingest_pdf` command, which adds `pdfs/<id>.pdf` there when the
+sha256 matches, and then the server copy is deleted. The records guard
+(`scripts/check_records.py` rule 6) prints the command for each step still
+owed, on both machines. eSCRIBE stays on the laptop. First run: bylaws 19626
+(a Wayback copy; edmonton.ca now returns 404) and 19627, and the 2026 Waste
+Services Utility Rate Filing, for `edmonton-tax-viz`'s utility cost work.
 
 The id is passed by hand because the browser names the file by title. The
 same id with the same sha256 is a no-op; with a different sha256 it is

@@ -332,3 +332,18 @@ def test_same_file_under_another_url_is_refused(tmp_path, capsys):
     assert ingest_pdf.main(args + [URL.replace("2022F", "2022-F")]) == 1
     assert "already ingested from" in capsys.readouterr().out
     assert [r["source_url"] for r in manifest(root)] == [URL]
+
+
+def test_reingest_without_kept_pdf_adds_it_and_changes_nothing_else(tmp_path, capsys):
+    """The laptop's step for a route S document: same file, same id and URL, no pdfs/ copy."""
+    src = write(tmp_path, make_pdf(["alpha"]))
+    root = tmp_path / "private"
+    args = [str(src), "--id", "edmonton-annual-report-2022", "--root", str(root), "--url", URL, "--route", "S"]
+    assert ingest_pdf.main(args) == 0
+    before = (root / "manifest.csv").read_text()
+    (root / "pdfs" / "edmonton-annual-report-2022.pdf").unlink()
+    capsys.readouterr()
+    assert ingest_pdf.main(args) == 0
+    assert '"pdf added"' in capsys.readouterr().out
+    assert (root / "pdfs" / "edmonton-annual-report-2022.pdf").read_bytes() == src.read_bytes()
+    assert (root / "manifest.csv").read_text() == before

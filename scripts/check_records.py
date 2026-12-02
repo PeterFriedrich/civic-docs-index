@@ -18,10 +18,12 @@ against it:
   5. A text file's ``word_per_line`` flag matches its text, re-measured with
      ``src.ingest_pdf.word_per_line``. A hand-replaced or re-extracted file with a
      stale flag fails, so the one-word-per-line TODO closes only on the data.
-  6. Each PDF in ``pdfs/`` (gitignored) matches its manifest row's sha256. PDFs
-     stay on the machine that fetched them: route ``S`` on the server, every
-     other route on the laptop. So a group (``S``, or the rest) whose PDFs are
-     partly here must be wholly here; a group with none here is not checked.
+  6. Each PDF in ``pdfs/`` (gitignored) matches its manifest row's sha256. The
+     laptop is the one long-term home for PDFs (``pdfs/`` there holds a PDF of
+     another route than ``S``): every PDF must be there, except that a missing
+     route ``S`` PDF, which the server ingested, is a warning with the command
+     that adds it. Elsewhere (the server) a route ``S`` PDF is kept only until
+     the laptop has it, so each one held is a warning naming that step.
   7. An ``ocr_confirmed`` date belongs to an OCR row and is the newest date of
      that id's rows in ``ocr_checks.md`` (what the owner compared), so a
      confirmation always has its record. A WANTED status ``confirm requested``
@@ -57,7 +59,7 @@ from src.ingest_pdf import ANY_ID, OCR_CHECKS, id_problem, ocr_check_dates, word
 KNOWN: dict[str, tuple[str, str]] = {}
 
 ROW = re.compile(rf"^\| ({ANY_ID}) \|.*\| ([^|]*) \|$")
-SERVER_ROUTE = "S"  # fetched on the server (web documents only); its PDFs are kept there
+SERVER_ROUTE = "S"  # fetched and extracted on the server (web documents only); PDF moves to the laptop
 HANDOVER = "handover.csv"
 HANDOVER_FIELDS = ["document_id", "title", "source_url", "server_path", "holder", "sha256", "bytes",
                    "mismatch_accepted", "told"]
@@ -151,14 +153,22 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
 
     pdfs = root / "pdfs"
     if pdfs.is_dir():
-        held = {r["route"] == SERVER_ROUTE for i, r in manifest.items() if (pdfs / f"{i}.pdf").exists()}
+        here = {i for i in manifest if (pdfs / f"{i}.pdf").exists()}
+        laptop = any(manifest[i]["route"] != SERVER_ROUTE for i in here)
         for doc_id, r in manifest.items():
             p = pdfs / f"{doc_id}.pdf"
-            if not p.exists():
-                if (r["route"] == SERVER_ROUTE) in held:
-                    errors.append(f"{doc_id}: no pdfs/{doc_id}.pdf")
-            elif hashlib.sha256(p.read_bytes()).hexdigest() != r["sha256"]:
-                errors.append(f"{doc_id}: pdfs/{doc_id}.pdf sha256 differs from manifest.csv")
+            add = (f"download {r['source_url']}, then python -m src.ingest_pdf FILE --id {doc_id} "
+                   f"--url {shlex.quote(r['source_url'])}")
+            if doc_id in here:
+                if hashlib.sha256(p.read_bytes()).hexdigest() != r["sha256"]:
+                    errors.append(f"{doc_id}: pdfs/{doc_id}.pdf sha256 differs from manifest.csv")
+                elif not laptop:
+                    warnings.append(f"{doc_id}: PDF held on the server until the laptop has it (owner, on the "
+                                    f"laptop: {add}; then delete pdfs/{doc_id}.pdf on the server)")
+            elif laptop and r["route"] == SERVER_ROUTE:
+                warnings.append(f"{doc_id}: ingested on the server, PDF not on the laptop yet ({add})")
+            elif laptop:
+                errors.append(f"{doc_id}: no pdfs/{doc_id}.pdf")
     return errors, warnings
 
 

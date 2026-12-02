@@ -30,6 +30,7 @@ Nothing here reopens those rows.
 | `manifest.csv` | one row per acquired document: scanned, word_per_line, pages | 19 rows |
 | `text/<id>.txt` | page text, `=== page N ===` blocks | 17 files |
 | `catalogue/titles_2017-2025.jsonl` | every agenda attachment link: meeting, date, DocumentId, title | 58,932 links, 37,028 distinct ids, 449 meetings with no links |
+| `catalogue/titles_2026.jsonl` (added 2026-12-02; every `catalogue/titles_*.jsonl` is read) | the same, for 2026 meetings, crawled 2026-12-02 | 7,554 links, 3,777 distinct ids, 44 meetings with no links |
 
 The catalogue crawler (`TODO.md`) replaces the jsonl later. It adds agenda
 items, minutes text and the years before 2017. The schema below keeps
@@ -104,9 +105,11 @@ python -m src.search --id 130904
 python -m src.search --report FCS00406
 ```
 
-Callers run `cd /home/opc/civic-docs-index && .venv/bin/python -m src.search ...`
-from their own session. Data paths resolve from the module's location, not the
-working directory, and can be overridden with `--root` and `--index`.
+Callers run `~/civic-docs-index/bin/search ...` (same arguments) from their own
+session, in any folder. The wrapper runs from the repo, because `python -m`
+puts the caller's folder first on `sys.path` and other projects have their own
+`src/` package (2026-12-02). Data paths resolve from the module's location, not
+the working directory, and can be overridden with `--root` and `--index`.
 
 The output is a single JSON object:
 

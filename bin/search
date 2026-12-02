@@ -1,0 +1,7 @@
+#!/bin/sh
+# Search from any folder: ~/civic-docs-index/bin/search "query" (same arguments as python -m src.search).
+# It runs from the repo, because python -m puts the caller's folder first on sys.path,
+# and other projects here have their own src/ package that would be imported instead.
+cd "$(dirname "$(readlink -f "$0")")/.." || exit 1
+if [ -x .venv/bin/python ]; then exec .venv/bin/python -m src.search "$@"; fi
+exec python3 -m src.search "$@"

@@ -38,6 +38,7 @@ single `curl` with a browser user agent on 2026-07-07).
 | C | Open the link in the owner's browser; a watcher picks the PDF up from the download folder | one click | no |
 | D | A small Firefox extension that downloads the attachment links on an agenda page the owner has open (`downloads.download()`) | one click per agenda | no |
 | E | Ask the publisher whether a sanctioned bulk or API route exists | one message | n/a |
+| S | `curl` on the server, for documents from outside eSCRIBE only (added 2026-12-02; eSCRIBE PDFs get a 403 here) | none | yes |
 
 Order: C first. It is what the owner already does by hand, it needs no
 automated request, and it yields the first real PDFs to measure. Its open
@@ -195,10 +196,21 @@ fixes the Skia files, but on 78486 it interleaves two columns and moves the
 page headers, and on good files it drops up to 9% of the words (236515,
 4785) and rotated text.
 
+**Web documents on the server (2026-12-02, owner).** A document from outside
+eSCRIBE whose site the server reaches is downloaded and ingested on the
+server, route `S`, into the same private repo and manifest; the commit is
+pushed from here and the laptop gets the text by `git pull`. Its PDF stays in
+the server's gitignored `pdfs/`, as the laptop's do there: no copy off the
+box. The records guard (`scripts/check_records.py` rule 6) checks each
+machine for its own group, route `S` on the server and every other route on
+the laptop. eSCRIBE stays on the laptop. First run: bylaws 19626 (a Wayback
+copy; edmonton.ca now returns 404) and 19627, and the 2026 Waste Services
+Utility Rate Filing, for `edmonton-tax-viz`'s utility cost work.
+
 The id is passed by hand because the browser names the file by title. The
 same id with the same sha256 is a no-op; with a different sha256 it is
 refused. The owner deletes the `~/Downloads` copy after the private repo is
-pushed. The server gets the text by `git pull`; it never sees a PDF.
+pushed. The server gets eSCRIBE text by `git pull`; it never sees an eSCRIBE PDF.
 
 First run 2026-11-24: all 7 route C files, private repo `f7680ea`; the
 sha256 values match the results table above.

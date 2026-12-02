@@ -29,7 +29,9 @@ from src.ingest_pdf import id_problem
 REPO = Path(__file__).resolve().parent.parent
 ROOT = REPO / "data" / "raw" / "private"
 INDEX = REPO / "data" / "processed" / "index.sqlite"
-CATALOGUE = Path("catalogue") / "titles_2017-2025.jsonl"
+CATALOGUE = Path("catalogue")
+# One file per crawl (titles_2017-2025.jsonl, titles_2026.jsonl, ...), read in name order.
+CATALOGUE_GLOB = "titles_*.jsonl"
 
 # remove_diacritics 2 needs SQLite 3.27; this box has 3.26.
 TOKENIZE = "porter unicode61 remove_diacritics 1"
@@ -67,9 +69,14 @@ def split_pages(text: str) -> list[tuple[int, str]]:
             for i, m in enumerate(marks)]
 
 
+def catalogue_files(root: Path) -> list[Path]:
+    return sorted((root / CATALOGUE).glob(CATALOGUE_GLOB))
+
+
 def input_paths(root: Path) -> list[Path]:
     """Every file the index is built from; search compares their mtimes with the index."""
-    paths = [root / "manifest.csv", root / CATALOGUE]
+    # The folder too, so a new crawl file triggers a rebuild.
+    paths = [root / "manifest.csv", root / CATALOGUE, *catalogue_files(root)]
     if (root / "text").is_dir():
         paths += [root / "text", *sorted((root / "text").glob("*.txt"))]
     return paths
@@ -79,22 +86,29 @@ def read_inputs(root: Path) -> tuple[list[dict], dict[str, dict], dict[str, str]
     errors, counts = [], {}
     cat_lines, seen = [], set()
     dupes = no_links = 0
-    lines = (root / CATALOGUE).read_text(encoding="utf-8").splitlines()
-    for n, line in enumerate(lines, 1):
-        try:
-            d = json.loads(line)
-            key = (d["meeting_id"], d["date"], d["meeting"], d["document_id"], d["title"])
-        except (json.JSONDecodeError, KeyError, TypeError) as e:
-            errors.append(f"catalogue line {n}: {e.__class__.__name__}: {e}")
-            continue
-        if d["document_id"] is None:
-            no_links += 1
-        elif key in seen:
-            dupes += 1
-        else:
-            seen.add(key)
-            cat_lines.append(d)
-    counts["catalogue_lines"] = len(lines)
+    files = catalogue_files(root)
+    if not files:
+        raise BuildError(f"no {CATALOGUE}/{CATALOGUE_GLOB} under {root}")
+    n_lines = 0
+    for path in files:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        n_lines += len(lines)
+        for n, line in enumerate(lines, 1):
+            try:
+                d = json.loads(line)
+                key = (d["meeting_id"], d["date"], d["meeting"], d["document_id"], d["title"])
+            except (json.JSONDecodeError, KeyError, TypeError) as e:
+                errors.append(f"catalogue line {n} ({path.name}): {e.__class__.__name__}: {e}")
+                continue
+            if d["document_id"] is None:
+                no_links += 1
+            elif key in seen:
+                dupes += 1
+            else:
+                seen.add(key)
+                cat_lines.append(d)
+    counts["catalogue_files"] = len(files)
+    counts["catalogue_lines"] = n_lines
     counts["catalogue_links"] = len(cat_lines) + dupes
     counts["catalogue_duplicate_lines"] = dupes
     counts["catalogue_meetings_without_links"] = no_links

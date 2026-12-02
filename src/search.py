@@ -6,7 +6,7 @@
     python -m src.search --report FCS00406
     (all take --root and --index; defaults resolve from this file, not the working dir)
 
-From another session: cd /home/opc/civic-docs-index && .venv/bin/python -m src.search ...
+From another session, from any folder: ~/civic-docs-index/bin/search ... (same arguments)
 
 The query is FTS5 syntax (bare words are ANDed, "quoted phrases" match in order,
 OR / NOT / prefix*). A query FTS5 can't parse (e.g. "off-highway") is retried with

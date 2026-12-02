@@ -21,7 +21,7 @@ def _root(tmp_path, extra_catalogue=""):
     root = tmp_path / "private"
     (root / "text").mkdir(parents=True)
     (root / "catalogue").mkdir()
-    (root / build_index.CATALOGUE).write_text(
+    (root / build_index.CATALOGUE / "titles_2017-2025.jsonl").write_text(
         _line("1", "REPORT - FCS00406 - Leduc Assessment")
         + _line("1", "REPORT - FCS00406 - Leduc Assessment")  # the crawl's exact duplicate
         + _line("1", "REPORT - FCS00406 - Leduc Assessment", meeting="m2", date="2022/02/22", name="City Council")
@@ -41,7 +41,7 @@ def _db(index):
 
 def test_counts_match_sources(tmp_path):
     out = build_index.build(_root(tmp_path), tmp_path / "i.sqlite")
-    assert out["read"] == {"catalogue_lines": 6, "catalogue_links": 5, "catalogue_duplicate_lines": 1,
+    assert out["read"] == {"catalogue_files": 1, "catalogue_lines": 6, "catalogue_links": 5, "catalogue_duplicate_lines": 1,
                            "catalogue_meetings_without_links": 1, "manifest_rows": 3, "text_files": 2,
                            "catalogue_ids_with_variant_titles": 0}
     assert out["written"] == {"documents": 4, "documents_not_in_catalogue": 1, "appearances": 4,
@@ -255,7 +255,7 @@ def real_db(tmp_path_factory):
 @real
 def test_real_counts_match_an_independent_count(real_db):
     ids, pairs = set(), set()
-    for line in (REAL / build_index.CATALOGUE).read_text(encoding="utf-8").splitlines():
+    for line in (l for f in build_index.catalogue_files(REAL) for l in f.read_text(encoding="utf-8").splitlines()):
         d = json.loads(line)
         if d["document_id"]:
             ids.add(d["document_id"])
@@ -400,3 +400,36 @@ def test_short_manifest_row_is_a_build_error_not_a_crash(tmp_path):
     root = _with_web_doc(tmp_path, "calgary-annual-report-2023,T,s,1,1,1,0,0,W,d,d,pdf,,web\n")
     with pytest.raises(build_index.BuildError, match="needs the URL it was fetched from"):
         build_index.build(root, tmp_path / "i.sqlite")
+
+
+def test_second_crawl_file_is_read_and_triggers_rebuild(tmp_path):
+    root, index = _root(tmp_path), tmp_path / "i.sqlite"
+    build_index.build(root, index)
+    (root / build_index.CATALOGUE / "titles_2026.jsonl").write_text(
+        _line("50", "Report - FCS09999 2026 budget", meeting="m9", date="2026/03/02"))
+    assert search.ensure_index(root, index) is True
+    db = _db(index)
+    assert db.execute("SELECT in_catalogue FROM documents WHERE document_id='50'").fetchone() == (1,)
+    assert db.execute("SELECT date FROM appearances WHERE document_id='50'").fetchone() == ("2026/03/02",)
+    assert json.loads(db.execute("SELECT value FROM meta WHERE key='read'").fetchone()[0])["catalogue_files"] == 2
+
+
+def test_no_catalogue_file_fails(tmp_path):
+    root = _root(tmp_path)
+    (root / build_index.CATALOGUE / "titles_2017-2025.jsonl").unlink()
+    with pytest.raises(build_index.BuildError, match="no catalogue/titles_"):
+        build_index.build(root, tmp_path / "i.sqlite")
+
+
+def test_bin_search_runs_from_another_project_folder(tmp_path):
+    # A caller's own src/search.py must not shadow ours.
+    import subprocess
+    root, index = _root(tmp_path), tmp_path / "i.sqlite"
+    caller = tmp_path / "other-project"
+    (caller / "src").mkdir(parents=True)
+    (caller / "src" / "__init__.py").write_text("")
+    (caller / "src" / "search.py").write_text("print('DECOY')\n")
+    out = subprocess.run([str(Path(__file__).resolve().parent.parent / "bin" / "search"),
+                          "--root", str(root), "--index", str(index), "--id", "1"],
+                         cwd=caller, capture_output=True, text=True, check=True).stdout
+    assert json.loads(out)["document_id"] == "1"

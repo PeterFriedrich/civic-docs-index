@@ -433,3 +433,40 @@ def test_bin_search_runs_from_another_project_folder(tmp_path):
                           "--root", str(root), "--index", str(index), "--id", "1"],
                          cwd=caller, capture_output=True, text=True, check=True).stdout
     assert json.loads(out)["document_id"] == "1"
+
+
+# The interface tutoring-sources and knowledge-distillery reuse (docs/DECISIONS.md 2026-12-10).
+TELL = "changes the interface sibling projects reuse: tell tutoring-sources and knowledge-distillery first, then update this test"
+SEARCH_OPTIONS = {"query", "id", "report", "limit", "titles_only", "root", "index"}
+RESULT = {"document_id", "meetings", "ocr_confirmed", "source_url", "status", "title"}
+DOCUMENT = RESULT | {"found", "in_catalogue", "pages", "report_numbers", "text_path", "word_per_line"}
+STAMP = {"index_built", "index_rebuilt_now"}
+SHAPES = {
+    ("rates",): (STAMP | {"hits", "query", "query_mode", "text_hits_total", "title_only", "title_only_total"},
+                 {"hits": RESULT | {"page", "rank", "snippet", "source"}}),
+    ("leduc", "--titles-only"): (STAMP | {"query", "query_mode", "title_only", "title_only_total"},
+                                 {"title_only": RESULT}),
+    ("--id", "1"): (STAMP | DOCUMENT, {"meetings": {"date", "meeting", "meeting_id"}}),
+    ("--report", "FCS00406"): (STAMP | {"documents", "report"}, {"documents": DOCUMENT}),
+}
+
+
+def test_sibling_interface_is_frozen(tmp_path, capsys, monkeypatch):
+    import argparse
+    import inspect
+    from src import ocr_pdf
+    seen = {}
+    real_parse = argparse.ArgumentParser.parse_args
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args",
+                        lambda self, a=None, ns=None: seen.setdefault("ns", real_parse(self, a, ns)))
+    root = _root(tmp_path)
+    for args, (top, lists) in SHAPES.items():
+        seen.clear()
+        search.main(["--root", str(root), "--index", str(tmp_path / "i.sqlite"), *args])
+        out = json.loads(capsys.readouterr().out)
+        assert set(vars(seen["ns"])) == SEARCH_OPTIONS, f"search options {TELL}"
+        assert set(out) == top, f"search {args} JSON keys {TELL}"
+        for key, fields in lists.items():
+            assert out[key] and set(out[key][0]) == fields, f"search {args} {key}[] keys {TELL}"
+    assert list(inspect.signature(ocr_pdf.ocr).parameters) == ["file", "pages"], f"src.ocr_pdf.ocr {TELL}"
+    assert 'python -m src.ocr_pdf FILE' in ocr_pdf.__doc__, f"src.ocr_pdf command line {TELL}"

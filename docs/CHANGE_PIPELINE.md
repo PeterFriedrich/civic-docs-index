@@ -214,6 +214,14 @@ own copy; `copier update` keeps that edit.
 - Anything that would push to `master`, rewrite history, or delete data.
 - A permission your session was denied. Take it to the owner; don't ask
   another session to do it.
+- A change to the interface sibling projects reuse: `bin/search`'s
+  arguments or JSON keys, or the OCR entry point (`src.ocr_pdf.ocr(file,
+  pages)`, `python -m src.ocr_pdf FILE`). `tutoring-sources` and
+  `knowledge-distillery` call them (owner, 2026-12-10; their side of the
+  agreement is knowledge-distillery's `docs/SIBLINGS.md`). Message both first,
+  and wait for a reply. `test_sibling_interface_is_frozen` goes red on such a
+  change; update its frozen lists only after they've been told. Adding a
+  key is a change too, because a caller may check for the exact set.
 
 ## This project's fit
 

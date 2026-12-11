@@ -116,7 +116,7 @@ def read_inputs(root: Path) -> tuple[list[dict], dict[str, dict], dict[str, str]
     manifest = {}
     with (root / "manifest.csv").open(newline="", encoding="utf-8") as f:
         rows = csv.DictReader(f)
-        for col in ("text_source", "source", "source_url", "extractor"):
+        for col in ("text_source", "source", "source_url"):
             if col not in (rows.fieldnames or []):
                 raise BuildError(f"manifest.csv has the header from before {col}: "
                                  "run python -m src.ingest_pdf --recheck to upgrade it")

@@ -51,7 +51,9 @@ extractor names the step that wrote text/<id>.txt (ingest_pdf for the text
 layer, ocr_pdf for OCR, empty when there is no text), and extractor_commit the
 commit of this repo that ran it, with -dirty when the extraction code had
 uncommitted edits. Sibling projects compare them with docs/METHOD_CHANGES.md.
-Rows from before 2026-12-11 leave both empty; --recheck fills them for a row
+Rows from before 2026-12-11 leave both empty. Ingesting into a manifest with
+the header from just before them adds the two columns, blank, to every row
+(no --recheck needed, so no scan is re-OCR'd); --recheck fills them for a row
 whose text it rewrites or re-extracts unchanged from a kept PDF, and an
 unchanged row that already has them keeps its commit.
 
@@ -60,6 +62,7 @@ Exit codes: 0 ingested or already present; 1 refused (2 is argparse's).
 import argparse
 import csv
 import datetime
+import importlib.metadata
 import json
 import re
 import shutil
@@ -82,7 +85,7 @@ EXTRACTORS = {"pdf": "ingest_pdf", "ocr": "ocr_pdf", "none": ""}  # text_source 
 REPO = Path(__file__).resolve().parent.parent
 # What decides the text: a dirty edit to one of these makes the commit not describe the code that ran.
 EXTRACTION_FILES = ["src/ingest_pdf.py", "src/ocr_pdf.py", "src/check_pdf.py", "requirements.txt"]
-COMMIT = re.compile(r"[0-9a-f]{40}(-dirty)?")
+COMMIT = re.compile(r"[0-9a-f]{40}(-dirty)?(-unmerged)?")
 OCR_CHECKS = "ocr_checks.md"
 DOCUMENT_ID = re.compile(r"[0-9]+")
 # <publisher>-<kind>-<year>: at least one hyphen, none doubled or trailing, so a plain word is never an id.
@@ -132,12 +135,24 @@ def _join_split_words(page: str) -> str:
     return page.replace("\n \n", " ")
 
 
+def _pypdf_matches_pin() -> bool:
+    pin = re.search(r"^pypdf==(\S+)", (REPO / "requirements.txt").read_text(encoding="utf-8"), re.M)
+    return bool(pin) and importlib.metadata.version("pypdf") == pin.group(1)
+
+
 def extractor_commit() -> str:
-    """HEAD of this repo, plus -dirty when the extraction files have uncommitted edits. Raises if git can't say."""
-    def git(*args: str) -> str:
-        return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, check=True).stdout.strip()
-    head = git("rev-parse", "HEAD")
-    return head + ("-dirty" if git("status", "--porcelain", "--", *EXTRACTION_FILES) else "")
+    """HEAD of this repo, so siblings can place the text against docs/METHOD_CHANGES.md. Raises if git can't say.
+
+    -dirty: the commit doesn't describe what ran (uncommitted edits to the extraction files, or an
+    installed pypdf other than the pinned one). -unmerged: HEAD isn't on origin/master, so the commit
+    may exist only on this machine or a branch.
+    """
+    def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, check=check)
+    head = git("rev-parse", "HEAD").stdout.strip()
+    dirty = git("status", "--porcelain", "--", *EXTRACTION_FILES).stdout.strip() or not _pypdf_matches_pin()
+    merged = git("merge-base", "--is-ancestor", "HEAD", "origin/master", check=False).returncode == 0
+    return head + ("-dirty" if dirty else "") + ("" if merged else "-unmerged")
 
 
 def extractor_problem(row: dict) -> str | None:
@@ -145,10 +160,12 @@ def extractor_problem(row: dict) -> str | None:
     extractor, commit = row.get("extractor") or "", row.get("extractor_commit") or ""
     if not extractor and not commit:
         return None
-    if extractor != EXTRACTORS.get(row.get("text_source"), "") or not extractor:
+    if extractor != EXTRACTORS.get(row.get("text_source"), ""):
         return f"extractor={extractor!r} doesn't fit text_source={row.get('text_source')}"
+    if not extractor:
+        return f"extractor_commit={commit!r} on a row with no text (text_source={row.get('text_source')})"
     if not COMMIT.fullmatch(commit):
-        return f"extractor_commit={commit!r} is not a 40-character commit (with optional -dirty)"
+        return f"extractor_commit={commit!r} is not a 40-character commit (with optional -dirty, -unmerged)"
     return None
 
 
@@ -237,6 +254,13 @@ def recheck(root: Path) -> list[dict]:
     return report
 
 
+def _write_manifest(path: Path, rows: list[dict]) -> None:
+    with path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=FIELDS)  # a row missing a column (an older header) gets it blank
+        w.writeheader()
+        w.writerows(rows)
+
+
 def ingest(file: Path, doc_id: str, root: Path, title: str, route: str, obtained: str, today: str,
            source_url: str = "") -> dict:
     source = "web" if source_url else "escribe"
@@ -248,10 +272,11 @@ def ingest(file: Path, doc_id: str, root: Path, title: str, route: str, obtained
         return {"document_id": doc_id, "status": "refused", "reason": result["failures"]}
 
     manifest = root / "manifest.csv"
+    header = FIELDS
     if manifest.exists():
         with manifest.open(newline="", encoding="utf-8") as f:
             header = next(csv.reader(f), [])
-        if header != FIELDS:
+        if header not in (FIELDS, PRE_EXTRACTOR_FIELDS):  # the latter gains two blank columns below
             why = f"manifest header is {header}, expected {FIELDS}"
             if header in OLD_HEADERS:
                 why += "; run --recheck once to upgrade it"
@@ -298,14 +323,19 @@ def ingest(file: Path, doc_id: str, root: Path, title: str, route: str, obtained
     row["extractor"] = EXTRACTORS[row["text_source"]]
     row["extractor_commit"] = commit if row["extractor"] else ""
     scanned, wpl = bool(row["scanned"]), bool(row["word_per_line"])
+    out = {"document_id": doc_id, "status": "ingested", "scanned": bool(scanned), "word_per_line": wpl,
+           "text_source": row["text_source"], "pages": result["pages"]}
+    if header == PRE_EXTRACTOR_FIELDS:  # blank columns for the old rows; not --recheck, which would re-OCR scans
+        _write_manifest(manifest, rows + [row])
+        out["manifest"] = "gained extractor, extractor_commit"
+        return out
     new = not manifest.exists()
     with manifest.open("a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
         if new:
             w.writeheader()
         w.writerow(row)
-    return {"document_id": doc_id, "status": "ingested", "scanned": bool(scanned), "word_per_line": wpl,
-            "text_source": row["text_source"], "pages": result["pages"]}
+    return out
 
 
 def ocr_check_dates(md: str) -> dict[str, list[str]]:

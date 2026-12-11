@@ -38,7 +38,7 @@ against it:
      its holder is ``told``, that is a warning.
  10. A row's ``extractor`` fits its ``text_source`` and ``extractor_commit`` is a
      commit (``src.ingest_pdf.extractor_problem``); both empty is a row from
-     before 2026-12-11.
+     before 2026-12-11. A manifest without the two columns yet is a warning.
 
 ``KNOWN`` lists disagreements already tracked in TODO.md. A known one that no
 longer occurs fails too, so the list cannot go stale. A fetched row that is not
@@ -82,10 +82,12 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
     with (root / "manifest.csv").open(newline="", encoding="utf-8") as f:
         rows = csv.DictReader(f)
-        for col in ("text_source", "source", "source_url", "extractor"):
+        for col in ("text_source", "source", "source_url"):
             if col not in (rows.fieldnames or []):
                 return [f"manifest.csv has the header from before {col}: run python -m src.ingest_pdf --recheck"], []
         manifest = {r["document_id"]: r for r in rows}
+        if "extractor" not in rows.fieldnames:
+            warnings.append("manifest.csv has no extractor columns yet: the next ingest adds them, blank for these rows")
     texts = {p.stem for p in (root / "text").glob("*.txt")} if (root / "text").is_dir() else set()
     seen_known = set()
 

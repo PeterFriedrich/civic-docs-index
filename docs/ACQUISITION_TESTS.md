@@ -165,8 +165,11 @@ written, then writes into the private repo (`data/raw/private/`):
   `source_url` and route `W` (`docs/SPEC_other_sources.md`). `extractor` is
   `ingest_pdf` or `ocr_pdf`, the step that wrote the text, and
   `extractor_commit` is this repo's commit that ran it (`-dirty` for
-  uncommitted extraction edits). Both are blank for rows from before
-  2026-12-11 and for a scan with no text (`docs/METHOD_CHANGES.md`).
+  uncommitted extraction edits or an installed pypdf other than the pin,
+  `-unmerged` when that commit isn't on `origin/master`). Both are blank for
+  rows from before 2026-12-11 and for a scan with no text
+  (`docs/METHOD_CHANGES.md`). The first ingest after 2026-12-11 adds the two
+  columns to an older manifest itself.
   `word_per_line=1` means the text came out with a space-only line after
   every word and the repair below did not fix it: kept, but grep and reading
   fail on it (FTS5 phrase search still matches). A manifest with a different

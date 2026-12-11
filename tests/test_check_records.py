@@ -327,3 +327,11 @@ def test_extractor_that_does_not_fit_text_source_fails(tmp_path):
     m = root / "manifest.csv"
     m.write_text(m.read_text().replace("pdf,,escribe,\n", "pdf,,escribe,,ocr_pdf," + "a" * 40 + "\n", 1))
     assert cr.check(root, GOOD)[0] == ["1: extractor='ocr_pdf' doesn't fit text_source=pdf"]
+
+
+def test_manifest_without_extractor_columns_is_a_warning_not_an_error(tmp_path):
+    root = _root(tmp_path)
+    m = root / "manifest.csv"
+    m.write_text(m.read_text().replace(",extractor,extractor_commit\n", "\n", 1))
+    errors, warnings = cr.check(root, GOOD)
+    assert errors == [] and any("no extractor columns yet" in w for w in warnings)

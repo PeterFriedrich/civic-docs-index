@@ -29,4 +29,4 @@ that wrote its text.
 | Date | Commit | Change | Text |
 |---|---|---|---|
 | 2026-12-11 | `f6b6da5` | Baseline: the log starts here. Extraction is pypdf 7.1.0's text layer, with split words rejoined, or `src/ocr_pdf.py` for a scan. | — |
-| 2026-12-11 | this PR | Manifest gains `extractor` and `extractor_commit` (run `python -m src.ingest_pdf --recheck` once to upgrade a manifest). `test_extracted_text_is_unchanged` fails on any change to the extracted text. | same |
+| 2026-12-11 | `7e52cdb` | Manifest gains `extractor` and `extractor_commit`; the next ingest adds them to an older manifest. `test_extracted_text_is_unchanged` fails on any change to the extracted text. | same |

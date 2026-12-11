@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import check_records as cr  # noqa: E402
 
-FIELDS = "document_id,title,sha256,bytes,pages,text_bytes,scanned,word_per_line,route,obtained,ingested,text_source,ocr_confirmed,source,source_url\n"
+FIELDS = "document_id,title,sha256,bytes,pages,text_bytes,scanned,word_per_line,route,obtained,ingested,text_source,ocr_confirmed,source,source_url,extractor,extractor_commit\n"
 PDF = b"%PDF-1.4 fixture"
 SHA = hashlib.sha256(PDF).hexdigest()
 REAL_KNOWN = dict(cr.KNOWN)
@@ -284,7 +284,7 @@ def test_laptop_command_survives_an_apostrophe_in_the_title(tmp_path):
 def test_header_without_source_url_asks_for_recheck(tmp_path):
     root = _root(tmp_path)
     m = root / "manifest.csv"
-    m.write_text(m.read_text().replace(",source_url\n", "\n", 1))
+    m.write_text(m.read_text().replace(",source_url,", ",", 1))
     assert cr.check(root, GOOD) == (["manifest.csv has the header from before source_url: run python -m src.ingest_pdf --recheck"], [])
 
 
@@ -320,3 +320,10 @@ def test_route_s_pdf_hash_mismatch_fails(tmp_path):
     root = _server_route(_root(tmp_path, pdfs={"2": PDF + b"x"}), "2")
     errors, _ = cr.check(root, GOOD)
     assert errors == ["2: pdfs/2.pdf sha256 differs from manifest.csv"]
+
+
+def test_extractor_that_does_not_fit_text_source_fails(tmp_path):
+    root = _root(tmp_path)
+    m = root / "manifest.csv"
+    m.write_text(m.read_text().replace("pdf,,escribe,\n", "pdf,,escribe,,ocr_pdf," + "a" * 40 + "\n", 1))
+    assert cr.check(root, GOOD)[0] == ["1: extractor='ocr_pdf' doesn't fit text_source=pdf"]

@@ -44,7 +44,16 @@ tesseract is missing, rather than losing its text. If an OCR text changes, its
 ocr_confirmed is cleared: the check was of the old text. One JSON line per
 changed or skipped row. A manifest with the previous header (before
 text_source and ocr_confirmed, or before source and source_url) is upgraded by
---recheck: text_source from scanned, ocr_confirmed empty, source escribe.
+--recheck: text_source from scanned, ocr_confirmed empty, source escribe,
+extractor and extractor_commit empty.
+
+extractor names the step that wrote text/<id>.txt (ingest_pdf for the text
+layer, ocr_pdf for OCR, empty when there is no text), and extractor_commit the
+commit of this repo that ran it, with -dirty when the extraction code had
+uncommitted edits. Sibling projects compare them with docs/METHOD_CHANGES.md.
+Rows from before 2026-12-11 leave both empty; --recheck fills them for a row
+whose text it rewrites or re-extracts unchanged from a kept PDF, and an
+unchanged row that already has them keeps its commit.
 
 Exit codes: 0 ingested or already present; 1 refused (2 is argparse's).
 """
@@ -54,6 +63,7 @@ import datetime
 import json
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -63,9 +73,16 @@ from src import ocr_pdf
 from src.check_pdf import check
 
 FIELDS = ["document_id", "title", "sha256", "bytes", "pages", "text_bytes", "scanned", "word_per_line", "route", "obtained",
-          "ingested", "text_source", "ocr_confirmed", "source", "source_url"]
+          "ingested", "text_source", "ocr_confirmed", "source", "source_url", "extractor", "extractor_commit"]
 PREVIOUS_FIELDS = FIELDS[:11]  # before 2026-11-28; --recheck upgrades it
 PRE_SOURCE_FIELDS = FIELDS[:13]  # before 2026-12-01; --recheck upgrades it
+PRE_EXTRACTOR_FIELDS = FIELDS[:15]  # before 2026-12-11; --recheck upgrades it
+OLD_HEADERS = (PREVIOUS_FIELDS, PRE_SOURCE_FIELDS, PRE_EXTRACTOR_FIELDS)
+EXTRACTORS = {"pdf": "ingest_pdf", "ocr": "ocr_pdf", "none": ""}  # text_source -> extractor
+REPO = Path(__file__).resolve().parent.parent
+# What decides the text: a dirty edit to one of these makes the commit not describe the code that ran.
+EXTRACTION_FILES = ["src/ingest_pdf.py", "src/ocr_pdf.py", "src/check_pdf.py", "requirements.txt"]
+COMMIT = re.compile(r"[0-9a-f]{40}(-dirty)?")
 OCR_CHECKS = "ocr_checks.md"
 DOCUMENT_ID = re.compile(r"[0-9]+")
 # <publisher>-<kind>-<year>: at least one hyphen, none doubled or trailing, so a plain word is never an id.
@@ -115,6 +132,26 @@ def _join_split_words(page: str) -> str:
     return page.replace("\n \n", " ")
 
 
+def extractor_commit() -> str:
+    """HEAD of this repo, plus -dirty when the extraction files have uncommitted edits. Raises if git can't say."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, check=True).stdout.strip()
+    head = git("rev-parse", "HEAD")
+    return head + ("-dirty" if git("status", "--porcelain", "--", *EXTRACTION_FILES) else "")
+
+
+def extractor_problem(row: dict) -> str | None:
+    """Why a row's extractor and extractor_commit don't fit its text_source, or None. Both empty is an old row."""
+    extractor, commit = row.get("extractor") or "", row.get("extractor_commit") or ""
+    if not extractor and not commit:
+        return None
+    if extractor != EXTRACTORS.get(row.get("text_source"), "") or not extractor:
+        return f"extractor={extractor!r} doesn't fit text_source={row.get('text_source')}"
+    if not COMMIT.fullmatch(commit):
+        return f"extractor_commit={commit!r} is not a 40-character commit (with optional -dirty)"
+    return None
+
+
 def _read_manifest(path: Path) -> list[dict]:
     if not path.exists():
         return []
@@ -149,14 +186,20 @@ def recheck(root: Path) -> list[dict]:
     manifest = root / "manifest.csv"
     with manifest.open(newline="", encoding="utf-8") as f:
         header = next(csv.reader(f), [])
-    if header not in (FIELDS, PRE_SOURCE_FIELDS, PREVIOUS_FIELDS):
+    if header != FIELDS and header not in OLD_HEADERS:
         return [{"status": "refused", "reason": [f"manifest header is {header}, expected {FIELDS}"]}]
+    try:
+        commit = extractor_commit()
+    except (OSError, subprocess.CalledProcessError) as e:
+        return [{"status": "refused", "reason": [f"git can't name this repo's commit for extractor_commit: {e}"]}]
     rows, report = _read_manifest(manifest), []
     if header != FIELDS:
         for row in rows:
             row.setdefault("text_source", "none" if row["scanned"] == "1" else "pdf")
             row.setdefault("ocr_confirmed", "")
-            row["source"], row["source_url"] = "escribe", ""
+            if header != PRE_EXTRACTOR_FIELDS:
+                row["source"], row["source_url"] = "escribe", ""
+            row["extractor"], row["extractor_commit"] = "", ""
         report.append({"status": "upgraded", "reason": [f"manifest gained {', '.join(FIELDS[len(header):])}"]})
     for row in rows:
         pdf = root / "pdfs" / f"{row['document_id']}.pdf"
@@ -175,8 +218,14 @@ def recheck(root: Path) -> list[dict]:
         txt = root / "text" / f"{row['document_id']}.txt"
         before = txt.read_text(encoding="utf-8") if txt.exists() else None
         new = {k: str(v) for k, v in _extract(pdf, row["document_id"], root, result).items()}
-        if row["ocr_confirmed"] and (new["text_source"] != "ocr" or txt.read_text(encoding="utf-8") != before):
+        after = txt.read_text(encoding="utf-8") if txt.exists() else None
+        if row["ocr_confirmed"] and (new["text_source"] != "ocr" or after != before):
             new["ocr_confirmed"] = ""
+        new["extractor"] = EXTRACTORS[new["text_source"]]
+        if after != before or not row["extractor"] or new["extractor"] != row["extractor"]:
+            new["extractor_commit"] = commit if new["extractor"] else ""
+        else:
+            new["extractor_commit"] = row["extractor_commit"]  # same text from the same step: its commit still holds
         changed = {k: [row[k], v] for k, v in new.items() if row[k] != v}
         if changed:
             row.update(new)
@@ -204,7 +253,7 @@ def ingest(file: Path, doc_id: str, root: Path, title: str, route: str, obtained
             header = next(csv.reader(f), [])
         if header != FIELDS:
             why = f"manifest header is {header}, expected {FIELDS}"
-            if header in (PREVIOUS_FIELDS, PRE_SOURCE_FIELDS):
+            if header in OLD_HEADERS:
                 why += "; run --recheck once to upgrade it"
             return {"document_id": doc_id, "status": "refused", "reason": [why]}
     rows = _read_manifest(manifest)
@@ -226,6 +275,11 @@ def ingest(file: Path, doc_id: str, root: Path, title: str, route: str, obtained
             "reason": [f"sha256 differs from the manifest ({prior[0]['sha256'][:12]} vs {result['sha256'][:12]})"],
         }
 
+    try:
+        commit = extractor_commit()
+    except (OSError, subprocess.CalledProcessError) as e:
+        return {"document_id": doc_id, "status": "refused",
+                "reason": [f"git can't name this repo's commit for extractor_commit: {e}"]}
     (root / "pdfs").mkdir(parents=True, exist_ok=True)
     shutil.copyfile(file, root / "pdfs" / f"{doc_id}.pdf")
     row = {
@@ -241,6 +295,8 @@ def ingest(file: Path, doc_id: str, root: Path, title: str, route: str, obtained
         "source": source,
         "source_url": source_url,
     }
+    row["extractor"] = EXTRACTORS[row["text_source"]]
+    row["extractor_commit"] = commit if row["extractor"] else ""
     scanned, wpl = bool(row["scanned"]), bool(row["word_per_line"])
     new = not manifest.exists()
     with manifest.open("a", newline="", encoding="utf-8") as f:

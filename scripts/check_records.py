@@ -36,6 +36,9 @@ against it:
      source_url match the handover row, unless ``mismatch_accepted`` holds the
      date the owner accepted a different file; until it is ingested, and until
      its holder is ``told``, that is a warning.
+ 10. A row's ``extractor`` fits its ``text_source`` and ``extractor_commit`` is a
+     commit (``src.ingest_pdf.extractor_problem``); both empty is a row from
+     before 2026-12-11.
 
 ``KNOWN`` lists disagreements already tracked in TODO.md. A known one that no
 longer occurs fails too, so the list cannot go stale. A fetched row that is not
@@ -53,7 +56,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from src.ingest_pdf import ANY_ID, OCR_CHECKS, id_problem, ocr_check_dates, word_per_line  # noqa: E402
+from src.ingest_pdf import ANY_ID, OCR_CHECKS, extractor_problem, id_problem, ocr_check_dates, word_per_line  # noqa: E402
 
 # id -> (rule, why). Each is a TODO.md item; remove the entry when it is fixed.
 KNOWN: dict[str, tuple[str, str]] = {}
@@ -79,7 +82,7 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
     with (root / "manifest.csv").open(newline="", encoding="utf-8") as f:
         rows = csv.DictReader(f)
-        for col in ("text_source", "source", "source_url"):
+        for col in ("text_source", "source", "source_url", "extractor"):
             if col not in (rows.fieldnames or []):
                 return [f"manifest.csv has the header from before {col}: run python -m src.ingest_pdf --recheck"], []
         manifest = {r["document_id"]: r for r in rows}
@@ -90,6 +93,8 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
     checks = ocr_check_dates(log.read_text(encoding="utf-8")) if log.exists() else {}
     for doc_id, r in manifest.items():
         if problem := id_problem(doc_id, r["source"] or "", r["source_url"] or ""):
+            errors.append(f"{doc_id}: {problem}")
+        if problem := extractor_problem(r):
             errors.append(f"{doc_id}: {problem}")
         has_text, source = doc_id in texts, r["text_source"]
         if source not in ("pdf", "ocr", "none"):

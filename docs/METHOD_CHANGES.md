@@ -19,6 +19,14 @@ text. **When it's `text: changes`, message `knowledge-distillery` and
 search interface also needs both messages, and before the change, not after
 (`docs/CHANGE_PIPELINE.md` §"When to stop and ask").
 
+**What catches a missed line:** `test_extracted_text_is_unchanged` (in
+`tests/test_ingest_pdf.py`) extracts a made-up PDF and compares the result
+with stored text. It covers the text layer and the one-word-per-line repair,
+but not OCR (tesseract's output differs between machines) or layouts the
+fixture doesn't have. Each manifest row's `extractor_commit` names the commit
+that wrote its text.
+
 | Date | Commit | Change | Text |
 |---|---|---|---|
 | 2026-12-11 | `f6b6da5` | Baseline: the log starts here. Extraction is pypdf 7.1.0's text layer, with split words rejoined, or `src/ocr_pdf.py` for a scan. | — |
+| 2026-12-11 | this PR | Manifest gains `extractor` and `extractor_commit` (run `python -m src.ingest_pdf --recheck` once to upgrade a manifest). `test_extracted_text_is_unchanged` fails on any change to the extracted text. | same |

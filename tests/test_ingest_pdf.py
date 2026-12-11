@@ -1,5 +1,8 @@
 """src/ingest_pdf.py: check, keep, extract, record. Fixtures are made up."""
 import csv
+import importlib.metadata
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -245,7 +248,9 @@ def test_recheck_turns_a_stamped_scan_into_a_scan_and_drops_its_text(tmp_path, m
     monkeypatch.setattr(ocr_pdf, "available", lambda: False)  # undo() removed the autouse no_ocr too
     capsys.readouterr()
     assert ingest_pdf.main(["--recheck", "--root", str(root)]) == 0
-    assert '"changed": {"scanned": ["0", "1"], "text_source": ["pdf", "none"]}' in capsys.readouterr().out
+    changed = json.loads(capsys.readouterr().out)["changed"]
+    assert changed.pop("extractor") == ["ingest_pdf", ""] and changed.pop("extractor_commit")[1] == ""
+    assert changed == {"scanned": ["0", "1"], "text_source": ["pdf", "none"]}
     [row] = manifest(root)
     assert (row["scanned"], row["obtained"], row["route"]) == ("1", "2026-11-24", "C")  # provenance kept
     assert not (root / "text" / "101.txt").exists()
@@ -347,3 +352,183 @@ def test_reingest_without_kept_pdf_adds_it_and_changes_nothing_else(tmp_path, ca
     assert '"pdf added"' in capsys.readouterr().out
     assert (root / "pdfs" / "edmonton-annual-report-2022.pdf").read_bytes() == src.read_bytes()
     assert (root / "manifest.csv").read_text() == before
+
+
+# --- extractor, extractor_commit (docs/METHOD_CHANGES.md) ---
+
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
+def test_ingest_records_the_extractor_and_this_repos_commit(tmp_path, monkeypatch):
+    rc, root = run(tmp_path, make_pdf(["alpha"]), doc_id="101")
+    fake_ocr(monkeypatch)
+    run(tmp_path, make_pdf(["", ""]), doc_id="102", name="scan.pdf")
+    monkeypatch.setattr(ocr_pdf, "available", lambda: False)
+    run(tmp_path, make_pdf(["", ""]), doc_id="103", name="scan2.pdf")
+    rows = {r["document_id"]: r for r in manifest(root)}
+    assert [rows[i]["extractor"] for i in ("101", "102", "103")] == ["ingest_pdf", "ocr_pdf", ""]
+    head = subprocess.run(["git", "-C", str(ingest_pdf.REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    assert rows["101"]["extractor_commit"][:40] == head == rows["102"]["extractor_commit"][:40]
+    assert rows["103"]["extractor_commit"] == ""
+    assert all(ingest_pdf.extractor_problem(r) is None for r in rows.values())
+
+
+def test_commit_is_dirty_only_when_extraction_code_has_uncommitted_edits(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    for f in ("src/ingest_pdf.py", "README.md"):
+        (repo / f).write_text("x\n")
+    (repo / "requirements.txt").write_text(f"pypdf=={importlib.metadata.version('pypdf')}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")  # no signing or hooks from the machine's own config
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "c"], ["update-ref", "refs/remotes/origin/master", "HEAD"]):
+        subprocess.run(git + args, check=True)
+    monkeypatch.setattr(ingest_pdf, "REPO", repo)
+    clean = ingest_pdf.extractor_commit()
+    assert ingest_pdf.COMMIT.fullmatch(clean) and len(clean) == 40
+    (repo / "README.md").write_text("y\n")
+    assert ingest_pdf.extractor_commit() == clean
+    (repo / "src" / "ingest_pdf.py").write_text("y\n")
+    assert ingest_pdf.extractor_commit() == clean + "-dirty"
+    subprocess.run(git + ["checkout", "-q", "--", "."], check=True)
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.0.0")  # installed pypdf isn't the pin
+    assert ingest_pdf.extractor_commit() == clean + "-dirty"
+    monkeypatch.undo()
+    monkeypatch.setattr(ingest_pdf, "REPO", repo)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "local only"], check=True)
+    local = ingest_pdf.extractor_commit()
+    assert local.endswith("-unmerged") and local[:40] != clean
+
+
+def test_ingest_refused_and_nothing_written_when_git_cannot_name_the_commit(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ingest_pdf, "REPO", tmp_path / "not-a-repo")
+    rc, root = run(tmp_path, make_pdf(["alpha"]))
+    assert rc == 1 and "extractor_commit" in capsys.readouterr().out
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("row", [
+    {"text_source": "pdf", "extractor": "ocr_pdf", "extractor_commit": COMMIT},
+    {"text_source": "none", "extractor": "ingest_pdf", "extractor_commit": COMMIT},
+    {"text_source": "pdf", "extractor": "", "extractor_commit": COMMIT},
+    {"text_source": "pdf", "extractor": "ingest_pdf", "extractor_commit": ""},
+    {"text_source": "pdf", "extractor": "ingest_pdf", "extractor_commit": "abc123"},
+])
+def test_extractor_that_does_not_fit_is_a_problem(row):
+    assert ingest_pdf.extractor_problem(row)
+
+
+def test_a_commit_on_a_row_without_text_is_named_as_the_problem():
+    problem = ingest_pdf.extractor_problem({"text_source": "none", "extractor": "", "extractor_commit": COMMIT})
+    assert problem.startswith("extractor_commit=")
+
+
+@pytest.mark.parametrize("row", [
+    {"text_source": "pdf", "extractor": "", "extractor_commit": ""},  # a row from before 2026-12-11
+    {"text_source": "ocr", "extractor": "ocr_pdf", "extractor_commit": COMMIT + "-dirty"},
+    {"text_source": "pdf", "extractor": "ingest_pdf", "extractor_commit": COMMIT + "-dirty-unmerged"},
+])
+def test_extractor_that_fits_is_no_problem(row):
+    assert ingest_pdf.extractor_problem(row) is None
+
+
+def test_recheck_upgrades_the_pre_extractor_header_and_keeps_source(tmp_path, capsys):
+    src = write(tmp_path, make_pdf(["alpha"]), "a.pdf")
+    root = tmp_path / "private"
+    assert ingest_pdf.main([str(src), "--id", "edmonton-annual-report-2022", "--url", URL, "--root", str(root)]) == 0
+    assert ingest_pdf.main([str(write(tmp_path, make_pdf(["beta"]), "b.pdf")), "--id", "102", "--root", str(root)]) == 0
+    (root / "pdfs" / "102.pdf").unlink()  # held elsewhere: recheck can't re-extract it
+    rows = manifest(root)
+    with (root / "manifest.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=ingest_pdf.PRE_EXTRACTOR_FIELDS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    capsys.readouterr()
+    assert ingest_pdf.main(["--recheck", "--root", str(root)]) == 0
+    assert "manifest gained extractor, extractor_commit" in capsys.readouterr().out
+    web, other = manifest(root)
+    assert (web["source"], web["source_url"]) == ("web", URL)  # the upgrade doesn't reset them
+    assert web["extractor"] == "ingest_pdf" and ingest_pdf.COMMIT.fullmatch(web["extractor_commit"])  # re-extracted: filled
+    assert (other["extractor"], other["extractor_commit"]) == ("", "")  # no kept PDF: left blank
+
+
+def test_ingest_into_the_pre_extractor_header_adds_blank_columns_and_keeps_rows(tmp_path, capsys):
+    rc, root = run(tmp_path, make_pdf(["alpha"]), doc_id="101")
+    m = root / "manifest.csv"
+    rows = manifest(root)
+    with m.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=ingest_pdf.PRE_EXTRACTOR_FIELDS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    capsys.readouterr()
+    rc, root = run(tmp_path, make_pdf(["beta"]), doc_id="102", name="b.pdf")
+    assert rc == 0 and '"manifest": "gained extractor, extractor_commit"' in capsys.readouterr().out
+    old, new = manifest(root)
+    assert {k: v for k, v in old.items() if k not in ("extractor", "extractor_commit")} == \
+        {k: v for k, v in rows[0].items() if k not in ("extractor", "extractor_commit")}
+    assert (old["extractor"], old["extractor_commit"]) == ("", "")
+    assert new["extractor"] == "ingest_pdf" and ingest_pdf.COMMIT.fullmatch(new["extractor_commit"])
+
+
+def test_recheck_keeps_the_commit_of_unchanged_text_and_renews_it_when_text_changes(tmp_path, monkeypatch, capsys):
+    rc, root = run(tmp_path, make_pdf(["alpha"]))
+    m = root / "manifest.csv"
+    m.write_text(m.read_text().replace(manifest(root)[0]["extractor_commit"], COMMIT))
+    assert ingest_pdf.main(["--recheck", "--root", str(root)]) == 0
+    assert manifest(root)[0]["extractor_commit"] == COMMIT
+    (root / "text" / "101.txt").write_text("=== page 1 ===\nedited by hand\n\n")
+    assert ingest_pdf.main(["--recheck", "--root", str(root)]) == 0
+    assert manifest(root)[0]["extractor_commit"] not in ("", COMMIT)
+
+
+# The extraction guard. A commit that changes what text this code gets from a PDF must say so in
+# docs/METHOD_CHANGES.md, because sibling projects reuse the text. The fixture covers the text layer
+# (lines, a TJ with kerning gaps) and a page that pypdf splits one word per line, which _join_split_words
+# repairs. It doesn't cover OCR (tesseract differs between machines) or what a different real PDF exercises.
+
+def _pdf_from_streams(streams: list[bytes]) -> bytes:
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Count %d /Kids [%s] >>" % (len(streams), b" ".join(b"%d 0 R" % (4 + 2 * i) for i in range(len(streams)))),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    for i, s in enumerate(streams):
+        objs.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                    b"/Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>" % (5 + 2 * i))
+        objs.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(s), s))
+    out, offsets = b"%PDF-1.4\n", []
+    for k, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (k, body)
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    return out + b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+
+
+def _extraction_fixture() -> bytes:
+    lines = [b"Report CR_0000: Property Tax Bylaw 2026", b"The mill rate for residential property is 0.0077419;",
+             b"farmland is taxed at the same rate. Recommendation: that Council",
+             b"give the bylaw three readings. Hyphen-ated words, \\(parentheses\\) and 12,345.67 stay."]
+    page1 = b"BT /F1 12 Tf 14 TL 72 720 Td " + b" ".join(b"(%s) Tj T*" % line for line in lines) + b" ET"
+    page1 += b" BT /F1 12 Tf 72 600 Td [(Kerned) -250 (text) 120 (with) -3000 (gaps)] TJ ET"
+    page2, y = b"", 700
+    for word in b"Council approved the second reading of the bylaw on the date shown above with all members present".split():
+        page2 += b"BT /F1 12 Tf 72 %d Td (%s) Tj ET\nBT /F1 12 Tf 72 %d Td ( ) Tj ET\n" % (y, word, y - 14)
+        y -= 28
+    return _pdf_from_streams([page1, page2])
+
+
+EXPECTED_TEXT = (
+    "=== page 1 ===\nReport CR_0000: Property Tax Bylaw 2026\nThe mill rate for residential property is 0.0077419;\n"
+    "farmland is taxed at the same rate. Recommendation: that Council\n"
+    "give the bylaw three readings. Hyphen-ated words, (parentheses) and 12,345.67 stay.\nKerned textwith gaps\n\n"
+    "=== page 2 ===\nCouncil approved the second reading of the bylaw on the date shown above with all members present\n\n"
+)
+
+
+def test_extracted_text_is_unchanged(tmp_path):
+    rc, root = run(tmp_path, _extraction_fixture())
+    assert rc == 0
+    text = (root / "text" / "101.txt").read_text(encoding="utf-8")
+    assert text == EXPECTED_TEXT, (
+        "The extracted text changed. Sibling projects reuse it: add a 'text: changes' line to "
+        "docs/METHOD_CHANGES.md, message knowledge-distillery and chemistry-sim, then update EXPECTED_TEXT.")

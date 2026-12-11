@@ -9,7 +9,7 @@ import pytest
 
 from src import build_index, search
 
-FIELDS = "document_id,title,sha256,bytes,pages,text_bytes,scanned,word_per_line,route,obtained,ingested,text_source,ocr_confirmed,source,source_url\n"
+FIELDS = "document_id,title,sha256,bytes,pages,text_bytes,scanned,word_per_line,route,obtained,ingested,text_source,ocr_confirmed,source,source_url,extractor,extractor_commit\n"
 REAL = build_index.ROOT
 
 
@@ -470,3 +470,19 @@ def test_sibling_interface_is_frozen(tmp_path, capsys, monkeypatch):
             assert out[key] and set(out[key][0]) == fields, f"search {args} {key}[] keys {TELL}"
     assert list(inspect.signature(ocr_pdf.ocr).parameters) == ["file", "pages"], f"src.ocr_pdf.ocr {TELL}"
     assert 'python -m src.ocr_pdf FILE' in ocr_pdf.__doc__, f"src.ocr_pdf command line {TELL}"
+
+
+def test_extractor_that_does_not_fit_fails_the_build(tmp_path):
+    root = _root(tmp_path)
+    with (root / "manifest.csv").open("a") as f:
+        f.write("4,T,s,1,1,0,0,0,C,d,d,pdf,,escribe,,ingest_pdf,not-a-commit\n")
+    (root / "text" / "4.txt").write_text("=== page 1 ===\nx\n")
+    with pytest.raises(build_index.BuildError, match="line 5: extractor_commit='not-a-commit'"):
+        build_index.build(root, tmp_path / "i.sqlite")
+
+
+def test_manifest_without_extractor_columns_still_builds(tmp_path):
+    root = _root(tmp_path)
+    m = root / "manifest.csv"
+    m.write_text(m.read_text().replace(",extractor,extractor_commit\n", "\n", 1))
+    build_index.build(root, tmp_path / "i.sqlite")  # the next ingest adds the columns; search keeps working until then

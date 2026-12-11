@@ -24,7 +24,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from src.ingest_pdf import id_problem
+from src.ingest_pdf import extractor_problem, id_problem
 
 REPO = Path(__file__).resolve().parent.parent
 ROOT = REPO / "data" / "raw" / "private"
@@ -129,6 +129,8 @@ def read_inputs(root: Path) -> tuple[list[dict], dict[str, dict], dict[str, str]
                     or (r["ocr_confirmed"] and r["text_source"] != "ocr"):
                 errors.append(f"manifest.csv line {n}: bad text_source/ocr_confirmed for {r['document_id']}")
             elif problem := id_problem(r["document_id"], r["source"] or "", r["source_url"] or ""):
+                errors.append(f"manifest.csv line {n}: {problem}")
+            elif problem := extractor_problem(r):
                 errors.append(f"manifest.csv line {n}: {problem}")
             else:
                 manifest[r["document_id"]] = r

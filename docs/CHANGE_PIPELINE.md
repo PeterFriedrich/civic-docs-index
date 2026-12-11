@@ -222,6 +222,9 @@ own copy; `copier update` keeps that edit.
   and wait for a reply. `test_sibling_interface_is_frozen` goes red on such a
   change; update its frozen lists only after they've been told. Adding a
   key is a change too, because a caller may check for the exact set.
+- A change to PDF text extraction or OCR that would change the extracted
+  text. Log it in `docs/METHOD_CHANGES.md` and message `knowledge-distillery`
+  and `chemistry-sim` (owner, 2026-12-11).
 
 ## This project's fit
 

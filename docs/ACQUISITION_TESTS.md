@@ -39,6 +39,7 @@ single `curl` with a browser user agent on 2026-07-07).
 | D | A small Firefox extension that downloads the attachment links on an agenda page the owner has open (`downloads.download()`) | one click per agenda | no |
 | E | Ask the publisher whether a sanctioned bulk or API route exists | one message | n/a |
 | S | `curl` on the server, for documents from outside eSCRIBE only (added 2026-12-02; eSCRIBE PDFs get a 403 here); the PDF then moves to the laptop | none | yes |
+| U | Download in the owner's browser on any machine, save as `<DocumentId>.pdf`, copy it into the server's `data/raw/inbox/`; the server ingests it and the PDF then moves to the laptop (added 2026-12-13) | one click and a copy | no |
 
 Order: C first. It is what the owner already does by hand, it needs no
 automated request, and it yields the first real PDFs to measure. Its open
@@ -217,10 +218,21 @@ owed, on both machines. eSCRIBE stays on the laptop. First run: bylaws 19626
 (a Wayback copy; edmonton.ca now returns 404) and 19627, and the 2026 Waste
 Services Utility Rate Filing, for `edmonton-tax-viz`'s utility cost work.
 
+**eSCRIBE PDFs uploaded to the server (2026-12-13, owner).** Route `U`, for
+when the owner is away from the laptop. The owner downloads in a browser on
+any machine, saves the file as `<DocumentId>.pdf`, and copies it by their own
+means into `data/raw/inbox/` on the server (gitignored, outside the private
+repo). This session ingests it with `--route U`, pushes the text, tells the
+requester, and deletes the inbox copy. From there it is route `S`: the server's
+`pdfs/` copy waits until the owner downloads the same DocumentId on the laptop
+and re-runs the ingest, and the records guard prints the eSCRIBE link and
+command for each step still owed.
+
 The id is passed by hand because the browser names the file by title. The
 same id with the same sha256 is a no-op; with a different sha256 it is
 refused. The owner deletes the `~/Downloads` copy after the private repo is
-pushed. The server gets eSCRIBE text by `git pull`; it never sees an eSCRIBE PDF.
+pushed. Apart from route `U`, the server gets eSCRIBE text by `git pull` and
+never sees an eSCRIBE PDF.
 
 First run 2026-11-24: all 7 route C files, private repo `f7680ea`; the
 sha256 values match the results table above.

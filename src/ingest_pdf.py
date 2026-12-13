@@ -29,7 +29,7 @@ cannot be read from the file name. A file that fails src/check_pdf is refused
 and nothing is written. A scanned file still gets its manifest row (scanned=1),
 so it is flagged, not dropped. Re-ingesting an id with the same sha256 is a
 no-op, except that it keeps the PDF when pdfs/<id>.pdf is missing (how the
-laptop takes a route S PDF the server ingested); with a different sha256 it is
+laptop takes a route S or U PDF the server ingested); with a different sha256 it is
 refused. Text that comes out one word per
 line is repaired (see _join_split_words); if it still is, it is kept but flagged
 (word_per_line=1). A manifest whose header is not FIELDS
@@ -289,7 +289,7 @@ def ingest(file: Path, doc_id: str, root: Path, title: str, route: str, obtained
                 return {"document_id": doc_id, "status": "refused",
                         "reason": [f"already ingested from {prior[0]['source_url']!r}, not {source_url!r}"]}
             kept = root / "pdfs" / f"{doc_id}.pdf"
-            if not kept.exists():  # text came from the server (route S); the laptop keeps the PDF
+            if not kept.exists():  # text came from the server (route S or U); the laptop keeps the PDF
                 kept.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(file, kept)
                 return {"document_id": doc_id, "status": "pdf added"}

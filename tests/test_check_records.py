@@ -1,6 +1,7 @@
 """Tests for scripts/check_records.py: manifest, text, PDFs and WANTED.md can't drift apart silently."""
 
 import hashlib
+import shlex
 import sys
 from pathlib import Path
 
@@ -271,7 +272,6 @@ def test_wanted_rows_with_slug_ids_are_read():
 
 
 def test_laptop_command_survives_an_apostrophe_in_the_title(tmp_path):
-    import shlex
     root, title = _root(tmp_path), "City of Edmonton's 2009 Report"
     url = "https://web.archive.org/web/20120508233632id_/http://www.edmonton.ca/x(1).pdf"
     (root / cr.HANDOVER).write_text(",".join(cr.HANDOVER_FIELDS) + "\n"
@@ -288,9 +288,9 @@ def test_header_without_source_url_asks_for_recheck(tmp_path):
     assert cr.check(root, GOOD) == (["manifest.csv has the header from before source_url: run python -m src.ingest_pdf --recheck"], [])
 
 
-def _server_route(root, doc_id):
+def _server_route(root, doc_id, route="S"):
     m = root / "manifest.csv"
-    m.write_text("".join(l.replace(",C,", ",S,") if l.startswith(f"{doc_id},") else l
+    m.write_text("".join(l.replace(",C,", f",{route},") if l.startswith(f"{doc_id},") else l
                          for l in m.read_text().splitlines(keepends=True)))
     return root
 
@@ -307,6 +307,23 @@ def test_laptop_missing_a_route_s_pdf_warns_with_the_command(tmp_path):
     errors, warnings = cr.check(root, GOOD)
     assert errors == []
     assert len(warnings) == 1 and "PDF not on the laptop yet" in warnings[0] and "--id 2" in warnings[0]
+
+
+def test_server_holding_a_route_u_pdf_warns_and_other_pdfs_are_not_owed(tmp_path):
+    root = _server_route(_root(tmp_path, pdfs={"2": PDF}), "2", "U")
+    errors, warnings = cr.check(root, GOOD)
+    assert errors == []
+    assert len(warnings) == 1 and warnings[0].startswith("2: PDF held on the server until the laptop has it")
+
+
+def test_laptop_missing_a_route_u_pdf_warns_with_the_escribe_link(tmp_path):
+    root = _server_route(_root(tmp_path, pdfs={"1": PDF}), "2", "U")
+    errors, warnings = cr.check(root, GOOD)
+    assert errors == []
+    assert len(warnings) == 1 and "PDF not on the laptop yet" in warnings[0]
+    assert "filestream.ashx?DocumentId=2 " in warnings[0]
+    argv = shlex.split(warnings[0][warnings[0].index("python -m"):].rstrip(")"))
+    assert argv[argv.index("--id") + 1] == "2" and "--url" not in argv  # a DocumentId refuses --url
 
 
 def test_laptop_missing_a_laptop_route_pdf_fails(tmp_path):

@@ -222,6 +222,74 @@ def test_one_cell_per_line_table_is_not_word_per_line():
     assert not ingest_pdf.word_per_line("")
 
 
+def _itext_page(lines: list[bytes], top: int = 100) -> bytes:
+    """iText's shape (189695): each word in its own BT/ET from a flipped matrix with a Td inside, no space glyphs."""
+    s = b"1 0 0 -1 0 792 cm\n"
+    for n, line in enumerate(lines):
+        x = 72
+        for word in line.split():
+            s += b"BT /F1 12 Tf 1 0 0 -1 %d %d Tm 0 -10 Td (%s) Tj ET\n" % (x, top + 14 * n, word)
+            x += 7 * len(word) + 4
+    return s
+
+
+ITEXT_LINES = [b"That the June 20, 2023, Urban Planning and Economy report",
+               b"UPE01636, be received for information. City Council approved",
+               b"the second reading of the bylaw with all members present today"]
+
+
+def test_itext_word_per_block_page_is_rejoined_by_baseline(tmp_path, capsys):
+    import io
+    import pypdf
+
+    data = _pdf_from_streams([_itext_page(ITEXT_LINES)])
+    plain = pypdf.PdfReader(io.BytesIO(data)).pages[0].extract_text()
+    assert plain.split() == b" ".join(ITEXT_LINES).decode().split()
+    assert all(len(line.split()) == 1 for line in plain.splitlines())  # the defect, reproduced
+    rc, root = run(tmp_path, data)
+    assert rc == 0
+    assert '"word_per_line": false' in capsys.readouterr().out
+    text = (root / "text" / "101.txt").read_text()
+    assert text == "=== page 1 ===\n" + "\n".join(line.decode() for line in ITEXT_LINES) + "\n\n"
+    assert manifest(root)[0]["word_per_line"] == "0"
+
+
+def test_baseline_rejoin_keeps_plain_text_when_its_words_differ(tmp_path, monkeypatch, capsys):
+    import pypdf
+
+    bare = "\n".join(b" ".join(ITEXT_LINES).decode().split())
+    monkeypatch.setattr(pypdf.PageObject, "extract_text", lambda self, *a, **k: bare)  # the visitor sees no words
+    rc, root = run(tmp_path, make_pdf(["alpha"]))
+    assert rc == 0
+    assert '"word_per_line": true' in capsys.readouterr().out
+    assert (root / "text" / "101.txt").read_text() == "=== page 1 ===\n" + bare + "\n\n"
+    assert manifest(root)[0]["word_per_line"] == "1"
+
+
+def test_bare_one_word_lines_are_word_per_line_only_when_nearly_all_and_enough():
+    words = [f"w{i}" for i in range(30)]
+    assert ingest_pdf.word_per_line("\n".join(words))
+    assert not ingest_pdf.word_per_line("\n".join(words[:19]))  # a title page or a short list
+    table = "\n".join(w if i % 3 else f"{w} two words" for i, w in enumerate(words))  # 164273: 0.67 one-word lines
+    assert not ingest_pdf.word_per_line(table)
+
+
+REAL_189695 = Path(__file__).resolve().parents[1] / "data" / "raw" / "private" / "pdfs" / "189695.pdf"
+
+
+@pytest.mark.skipif(not REAL_189695.exists(), reason="pdfs/189695.pdf is held on the server, then on the laptop")
+def test_real_189695_is_rejoined_with_every_word_in_order():
+    import pypdf
+
+    pages = pypdf.PdfReader(REAL_189695).pages
+    plain = [p.extract_text() for p in pages]
+    assert ingest_pdf.word_per_line("\n".join(plain))
+    rebuilt = [ingest_pdf._rejoin_by_baseline(p, t) for p, t in zip(pages, plain)]
+    assert [r.split() for r in rebuilt] == [t.split() for t in plain]
+    assert not ingest_pdf.word_per_line("\n".join(rebuilt))
+    assert "That the June 20, 2023, Urban Planning and Economy report UPE01636, be received for" in rebuilt[0]
+
+
 def test_old_manifest_header_refused_nothing_appended(tmp_path, capsys):
     root = tmp_path / "private"
     root.mkdir()
@@ -484,8 +552,8 @@ def test_recheck_keeps_the_commit_of_unchanged_text_and_renews_it_when_text_chan
 
 # The extraction guard. A commit that changes what text this code gets from a PDF must say so in
 # docs/METHOD_CHANGES.md, because sibling projects reuse the text. The fixture covers the text layer
-# (lines, a TJ with kerning gaps) and a page that pypdf splits one word per line, which _join_split_words
-# repairs. It doesn't cover OCR (tesseract differs between machines) or what a different real PDF exercises.
+# (lines, a TJ with kerning gaps) and two pages that pypdf splits one word per line, which _join_split_words
+# and _rejoin_by_baseline repair. It doesn't cover OCR (tesseract differs between machines) or what a different real PDF exercises.
 
 def _pdf_from_streams(streams: list[bytes]) -> bytes:
     objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -524,6 +592,12 @@ EXPECTED_TEXT = (
     "=== page 2 ===\nCouncil approved the second reading of the bylaw on the date shown above with all members present\n\n"
 )
 
+# A second file, because the space-line join is decided over the whole file (T-12): an iText page in the
+# first fixture would turn its page 2 repair off.
+EXPECTED_ITEXT_TEXT = ("=== page 1 ===\nThat the June 20, 2023, Urban Planning and Economy report\n"
+                       "UPE01636, be received for information. City Council approved\n"
+                       "the second reading of the bylaw with all members present today\n\n")
+
 
 def test_extracted_text_is_unchanged(tmp_path):
     rc, root = run(tmp_path, _extraction_fixture())
@@ -532,3 +606,10 @@ def test_extracted_text_is_unchanged(tmp_path):
     assert text == EXPECTED_TEXT, (
         "The extracted text changed. Sibling projects reuse it: add a 'text: changes' line to "
         "docs/METHOD_CHANGES.md, message knowledge-distillery and chemistry-sim, then update EXPECTED_TEXT.")
+    (tmp_path / "itext").mkdir()
+    rc, root = run(tmp_path / "itext", _pdf_from_streams([_itext_page(ITEXT_LINES)]))
+    assert rc == 0
+    text = (root / "text" / "101.txt").read_text(encoding="utf-8")
+    assert text == EXPECTED_ITEXT_TEXT, (
+        "The extracted text changed. Sibling projects reuse it: add a 'text: changes' line to "
+        "docs/METHOD_CHANGES.md, message knowledge-distillery and chemistry-sim, then update EXPECTED_ITEXT_TEXT.")

@@ -31,7 +31,8 @@ so it is flagged, not dropped. Re-ingesting an id with the same sha256 is a
 no-op, except that it keeps the PDF when pdfs/<id>.pdf is missing (how the
 laptop takes a route S or U PDF the server ingested); with a different sha256 it is
 refused. Text that comes out one word per
-line is repaired (see _join_split_words); if it still is, it is kept but flagged
+line is repaired (_join_split_words for space-only lines between words,
+_rejoin_by_baseline for bare ones); if it still is, it is kept but flagged
 (word_per_line=1). A manifest whose header is not FIELDS
 is refused rather than appended to with misaligned columns.
 
@@ -114,12 +115,59 @@ def id_problem(doc_id: str, source: str, url: str) -> str | None:
 WORD_PER_LINE_RATIO = 0.5
 
 
-def word_per_line(text: str) -> bool:
-    """True when pypdf put a space-only line between every word (seen 2026-11-25)."""
+# Share of text lines holding a single word: 1.00 on 189695, 226114, 236514, 236515; at most 0.67 (164273,
+# a table) on the other 34 texts, 2026-12-13. A short page of one-word lines (a title, a list) is not enough.
+ONE_WORD_LINE_SHARE = 0.9
+ONE_WORD_MIN_LINES = 20
+
+
+def _space_line_form(text: str) -> bool:
+    """A space-only line between every word (Skia, seen 2026-11-25)."""
     lines = text.splitlines()
     spaces = sum(1 for line in lines if line and not line.strip())
     words = sum(1 for line in lines if line.strip())
     return words > 0 and spaces / words >= WORD_PER_LINE_RATIO
+
+
+def _bare_line_form(text: str) -> bool:
+    """Every word on a line of its own with no space-only lines between (iText, seen 2026-12-13)."""
+    lines = [line for line in text.splitlines() if line.strip() and not line.startswith("=== page ")]
+    one = sum(1 for line in lines if len(line.split()) == 1)
+    return len(lines) >= ONE_WORD_MIN_LINES and one / len(lines) >= ONE_WORD_LINE_SHARE
+
+
+def word_per_line(text: str) -> bool:
+    """True when the text comes out one word per line, in either form pypdf has produced."""
+    return _space_line_form(text) or _bare_line_form(text)
+
+
+def _rejoin_by_baseline(page, plain: str) -> str:
+    """Rebuild a page whose every word pypdf put on its own line, keeping plain mode's word order.
+
+    iText draws each word in its own BT/ET block from a flipped matrix with a Td inside, and pypdf's
+    plain mode starts a line at each. The words still carry their baseline: a word on the same baseline
+    as the one before it, and to its right, joins it with a space; anything else starts a line. Unlike
+    layout mode (rejected 2026-11-28) nothing is reordered. If the rebuilt words differ from plain's in
+    any way, plain is kept.
+    """
+    words = []
+
+    def visit(text, cm, tm, font, size):
+        if text.strip():
+            x = tm[4] * cm[0] + tm[5] * cm[2] + cm[4]
+            y = tm[4] * cm[1] + tm[5] * cm[3] + cm[5]
+            words.append((text.strip("\n"), x, y, size))
+
+    page.extract_text(visitor_text=visit)
+    out, prev = [], None
+    for text, x, y, size in words:
+        if prev is not None:
+            same_line = abs(y - prev[1]) <= 0.3 * max(size, prev[2], 1) and x > prev[0]
+            out.append(" " if same_line else "\n")
+        out.append(text)
+        prev = (x, y, size)
+    rebuilt = "".join(out)
+    return rebuilt if rebuilt.split() == plain.split() else plain
 
 
 def _join_split_words(page: str) -> str:
@@ -188,9 +236,12 @@ def _extract(file: Path, doc_id: str, root: Path, result: dict) -> dict:
         if scanned:
             pages, source = ocr_pdf.ocr(file), "ocr"
         else:
-            pages, source = [p.extract_text() or "" for p in PdfReader(file).pages], "pdf"
-            if word_per_line("\n".join(pages)):
+            reader = PdfReader(file)
+            pages, source = [p.extract_text() or "" for p in reader.pages], "pdf"
+            if _space_line_form("\n".join(pages)):
                 pages = [_join_split_words(t) for t in pages]
+            # Per page, unlike the join above (T-12): a rebuilt page keeps exactly plain's words, so a miss costs nothing.
+            pages = [_rejoin_by_baseline(p, t) if _bare_line_form(t) else t for p, t in zip(reader.pages, pages)]
         text = "".join(f"=== page {i} ===\n{t.rstrip()}\n\n" for i, t in enumerate(pages, 1))
         wpl = word_per_line(text)
         txt.parent.mkdir(parents=True, exist_ok=True)

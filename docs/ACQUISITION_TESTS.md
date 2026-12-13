@@ -205,6 +205,21 @@ fixes the Skia files, but on 78486 it interleaves two columns and moves the
 page headers, and on good files it drops up to 9% of the words (236515,
 4785) and rotated text.
 
+**A second form, with bare line breaks (2026-12-13).** 189695 (iText 7.1.9)
+draws each word in its own block from a flipped matrix with a `Td` inside and
+draws no space glyphs, so pypdf puts each word on its own line with nothing
+between them, and the space-line detector never fires. 226114, 236514 and
+236515 have the same shape. A page whose text lines are at least 90% single
+words (at least 20 lines) is now rebuilt from the word positions pypdf
+reports: a word on the same baseline as the one before it, and to its right,
+joins it with a space, and anything else starts a line. Plain mode's word
+order is kept, so unlike layout mode nothing is interleaved; if the rebuilt
+words differ from plain's at all, the page keeps plain's text. This is
+decided per page. On the server's 5 kept PDFs it changed 189695 (all 8 pages,
+265 lines to 51 on page 1) and pages 2-6 of bylaw 19626 (space-line pages in
+a file the per-file join skips, T-12), with every word in the same order, and
+nothing else.
+
 **Web documents on the server (2026-12-02, owner).** A document from outside
 eSCRIBE whose site the server reaches is downloaded and its text extracted on
 the server, route `S`, into the same private repo and manifest; the commit is

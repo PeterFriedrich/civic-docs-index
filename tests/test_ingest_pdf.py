@@ -613,3 +613,11 @@ def test_extracted_text_is_unchanged(tmp_path):
     assert text == EXPECTED_ITEXT_TEXT, (
         "The extracted text changed. Sibling projects reuse it: add a 'text: changes' line to "
         "docs/METHOD_CHANGES.md, message knowledge-distillery and chemistry-sim, then update EXPECTED_ITEXT_TEXT.")
+
+
+def test_a_page_over_pypdfs_default_token_limit_is_ingested(tmp_path):
+    """A dense vector map (226108 p. 102) passes pypdf's default 2,000,000 tokens a page."""
+    page = b"n\n" * 2_100_000 + b"BT /F1 12 Tf 72 720 Td (" + b"map label " * 15 + b") Tj ET"
+    rc, root = run(tmp_path, _pdf_from_streams([page]))
+    assert rc == 0
+    assert "map label" in (root / "text" / "101.txt").read_text(encoding="utf-8")

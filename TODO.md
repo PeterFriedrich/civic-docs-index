@@ -16,7 +16,10 @@ first ID). Sub-steps are cited as
 "T-12 step 3". `Owner runs:` lines take no ID.
 
 **By-hand actions** only the owner can do (a command a session's permissions
-block, a settings change) go under `### Waiting on the owner`, the last group in
+block, a settings change) go under `
+- [ ] **T-15. A PDF whose fonts carry no character map is ingested as good text.** 215334 pp. 2-38 extract as glyph codes (`/i255/1/2/3`), yet `src/ingest_pdf.py` reports it as ordinary text (2026-12-23). A scan of every stored text found no other document with such pages. Two parts: flag these pages at ingest, with a test (a manifest column would change the data contract, so plan first); then OCR pp. 2-38 where tesseract is installed (this server has none; the laptop is away until about 2027-01-02).
+
+### Waiting on the owner`, the last group in
 `## Open work`, one line each, so they can be collated across repos with
 `grep -n '^- \[ \] \*\*Owner runs:'` (anchored, so this example doesn't match):
 ``- [ ] **Owner runs:** `<command or action>` — why · confirm: `<check>` · urgency · since YYYY-MM-DD``

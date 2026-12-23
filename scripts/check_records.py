@@ -40,6 +40,13 @@ against it:
      commit (``src.ingest_pdf.extractor_problem``); both empty is a row from
      before 2026-12-11. A manifest without the two columns yet is a warning.
 
+ 11. A PDF named in the private repo's ``.gitignore`` as ``!pdfs/<id>.pdf`` is an
+     important document, committed there so it has a copy off the laptop. It has
+     a manifest row, and once it is on ``origin/main`` every clone holds it; until
+     then that is a warning with the laptop's command. A PDF on ``origin/main``
+     that isn't named fails. These say nothing about which machine this is, so
+     rule 6 leaves them out when it decides, and asks nobody to delete them.
+
 ``KNOWN`` lists disagreements already tracked in TODO.md. A known one that no
 longer occurs fails too, so the list cannot go stale. A fetched row that is not
 yet ``told`` is a warning: the requester still needs a message.
@@ -52,6 +59,7 @@ import csv
 import hashlib
 import re
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -67,6 +75,7 @@ ROW = re.compile(rf"^\| ({ANY_ID}) \|.*\| ([^|]*) \|$")
 SERVER_ROUTES = {"S", "U"}
 ESCRIBE_FILE = "https://pub-edmonton.escribemeetings.com/filestream.ashx?DocumentId={}"
 HANDOVER = "handover.csv"
+KEPT = re.compile(rf"^!/?pdfs/({ANY_ID})\.pdf$", re.M)
 HANDOVER_FIELDS = ["document_id", "title", "source_url", "server_path", "holder", "sha256", "bytes",
                    "mismatch_accepted", "told"]
 
@@ -79,6 +88,17 @@ def wanted_rows(md: str) -> dict[str, str]:
         if m:
             rows[m.group(1)] = m.group(2).strip()
     return rows
+
+
+def kept_pdfs(root: Path) -> tuple[set[str], set[str]]:
+    """Ids whose PDF .gitignore says to commit, and ids whose PDF is on origin/main (pushed, not only committed)."""
+    ignore = root / ".gitignore"
+    named = set(KEPT.findall(ignore.read_text(encoding="utf-8"))) if ignore.exists() else set()
+    if not (root / ".git").exists():  # a plain folder: git would answer for the public repo around it
+        return named, set()
+    out = subprocess.run(["git", "-C", str(root), "ls-tree", "-r", "--name-only", "origin/main", "pdfs/"],
+                         capture_output=True, text=True, check=True).stdout
+    return named, {Path(line).stem for line in out.splitlines()}
 
 
 def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
@@ -162,9 +182,20 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
     warnings += handover_warnings
 
     pdfs = root / "pdfs"
+    named, pushed = kept_pdfs(root)
+    for doc_id in sorted(named - set(manifest)):
+        errors.append(f"{doc_id}: .gitignore keeps pdfs/{doc_id}.pdf but it is not in manifest.csv")
+    for doc_id in sorted(pushed - named):
+        errors.append(f"{doc_id}: pdfs/{doc_id}.pdf is on origin/main but .gitignore doesn't name it")
+    for doc_id in sorted(named & set(manifest) - pushed):
+        warnings.append(f"{doc_id}: important PDF has no copy off the laptop yet (owner, on the laptop, in {root}: "
+                        f"git add pdfs/{doc_id}.pdf, commit, push)")
+    for doc_id in sorted(named & pushed & set(manifest)):
+        if not (pdfs / f"{doc_id}.pdf").exists():
+            errors.append(f"{doc_id}: pdfs/{doc_id}.pdf is on origin/main but not here: pull or restore it")
     if pdfs.is_dir():
         here = {i for i in manifest if (pdfs / f"{i}.pdf").exists()}
-        laptop = any(manifest[i]["route"] not in SERVER_ROUTES for i in here)
+        laptop = any(manifest[i]["route"] not in SERVER_ROUTES for i in here - pushed)
         for doc_id, r in manifest.items():
             p = pdfs / f"{doc_id}.pdf"
             if r["source_url"]:
@@ -175,9 +206,11 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
             if doc_id in here:
                 if hashlib.sha256(p.read_bytes()).hexdigest() != r["sha256"]:
                     errors.append(f"{doc_id}: pdfs/{doc_id}.pdf sha256 differs from manifest.csv")
-                elif not laptop:
+                elif not laptop and doc_id not in pushed:
                     warnings.append(f"{doc_id}: PDF held on the server until the laptop has it (owner, on the "
                                     f"laptop: {add}; then delete pdfs/{doc_id}.pdf on the server)")
+            elif doc_id in named & pushed:
+                continue  # reported above
             elif laptop and r["route"] in SERVER_ROUTES:
                 warnings.append(f"{doc_id}: ingested on the server, PDF not on the laptop yet ({add})")
             elif laptop:

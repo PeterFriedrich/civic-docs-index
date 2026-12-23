@@ -2,6 +2,7 @@
 
 import hashlib
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -352,3 +353,54 @@ def test_manifest_without_extractor_columns_is_a_warning_not_an_error(tmp_path):
     m.write_text(m.read_text().replace(",extractor,extractor_commit\n", "\n", 1))
     errors, warnings = cr.check(root, GOOD)
     assert errors == [] and any("no extractor columns yet" in w for w in warnings)
+
+
+def _private_git(root, named=(), pushed=()):
+    """Make root a git repo whose origin/main holds the pushed PDFs and whose .gitignore names the kept ones."""
+    def git(*args):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+    (root / ".gitignore").write_text("pdfs/*\n" + "".join(f"!pdfs/{i}.pdf\n" for i in named))
+    git("init", "-q")
+    git("add", ".gitignore", "manifest.csv", *(["-f", *(f"pdfs/{i}.pdf" for i in pushed)] if pushed else []))
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--no-verify", "-m", "x")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    return root
+
+
+def test_kept_pdf_pulled_to_the_server_does_not_make_it_the_laptop(tmp_path):
+    # 1 is a route C PDF pulled from git; 4 is a route C PDF that only the laptop owes.
+    root = _root(tmp_path, rows=(("1", "0"), ("2", "1"), ("4", "1")), pdfs={"1": PDF})
+    assert cr.check(_private_git(root, named=("1",), pushed=("1",)), GOOD) == ([], [])
+
+
+def test_kept_route_s_pdf_is_not_asked_to_be_deleted(tmp_path):
+    root = _server_route(_root(tmp_path, pdfs={"2": PDF}), "2")
+    assert cr.check(_private_git(root, named=("2",), pushed=("2",)), GOOD) == ([], [])
+
+
+def test_kept_pdf_not_pushed_yet_warns(tmp_path):
+    root = _private_git(_root(tmp_path), named=("1",))
+    errors, warnings = cr.check(root, GOOD)
+    assert errors == []
+    assert len(warnings) == 1 and warnings[0].startswith("1: important PDF has no copy off the laptop yet")
+
+
+def test_pushed_kept_pdf_missing_here_fails(tmp_path):
+    root = _private_git(_root(tmp_path, pdfs={"1": PDF}), named=("1",), pushed=("1",))
+    (root / "pdfs" / "1.pdf").unlink()
+    assert cr.check(root, GOOD) == (["1: pdfs/1.pdf is on origin/main but not here: pull or restore it"], [])
+
+
+def test_kept_pdf_hash_mismatch_fails(tmp_path):
+    root = _private_git(_root(tmp_path, pdfs={"1": PDF + b"x"}), named=("1",), pushed=("1",))
+    assert cr.check(root, GOOD) == (["1: pdfs/1.pdf sha256 differs from manifest.csv"], [])
+
+
+def test_pushed_pdf_not_named_fails(tmp_path):
+    root = _private_git(_root(tmp_path, pdfs={"1": PDF}), pushed=("1",))
+    assert cr.check(root, GOOD) == (["1: pdfs/1.pdf is on origin/main but .gitignore doesn't name it"], [])
+
+
+def test_kept_id_without_manifest_row_fails(tmp_path):
+    root = _private_git(_root(tmp_path), named=("9",))
+    assert cr.check(root, GOOD) == (["9: .gitignore keeps pdfs/9.pdf but it is not in manifest.csv"], [])

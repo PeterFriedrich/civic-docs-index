@@ -176,8 +176,21 @@ written, then writes into the private repo (`data/raw/private/`):
   fail on it (FTS5 phrase search still matches). A manifest with a different
   header is refused, not appended to;
 - `pdfs/<id>.pdf`, a copy kept for re-extraction (better extraction, OCR)
-  without re-fetching. `pdfs/` is gitignored in the private repo: never
-  committed, and not backed up off the laptop.
+  without re-fetching. `pdfs/` is gitignored in the private repo: not
+  committed, and not backed up off the laptop, except the important documents
+  below.
+
+**Important documents (2026-12-23).** A PDF that other work rests on as evidence
+is committed to the private repo, so it is on GitHub and in every clone. The list
+is the `!pdfs/<id>.pdf` lines in that repo's `.gitignore`; there is no other
+flag. To add one, the owner approves it, a session adds the line, and the machine
+holding the PDF commits it. `scripts/check_records.py` (rule 11) warns until it
+is pushed, then fails if it goes missing or its sha256 changes. The first two are
+295439 (signed Bylaw 21442, the 2026 tax rates, a scan) and 295437 (the unsigned
+copy, with a text layer), about 0.9 MB together. A PDF stays in git history once
+pushed, so the list is for a few documents, not a backup of `pdfs/`. On a machine
+that has pulled one, `--recheck` re-extracts it there too; if that changes an OCR
+text, its `ocr_confirmed` is cleared.
 
 **OCR (2026-11-28).** A scan's text comes from `src/ocr_pdf.py`: `pdftoppm`
 at 300 dpi greyscale, then `tesseract --psm 1` (English), one page at a time,

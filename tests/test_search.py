@@ -284,7 +284,7 @@ def test_real_one_word_per_line_phrase_finds_9778(real_db):
 @real
 def test_real_scan_and_report_and_outside_catalogue(real_db):
     d = search.lookup_id(real_db, "295439", REAL)
-    assert (d["status"], d["ocr_confirmed"]) == ("ocr", None) and d["text_path"]
+    assert (d["status"], d["ocr_confirmed"]) == ("ocr", "2026-12-23") and d["text_path"]
     assert "130904" in [d["document_id"] for d in search.lookup_report(real_db, "FCS00406", REAL)["documents"]]
     assert search.lookup_id(real_db, "42331", REAL)["in_catalogue"] == 0
 

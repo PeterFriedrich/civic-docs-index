@@ -55,6 +55,11 @@ def test_consistent_records_pass(tmp_path):
     assert cr.check(_root(tmp_path), GOOD) == ([], [])
 
 
+def test_duplicate_manifest_id_fails(tmp_path):
+    errors, _ = cr.check(_root(tmp_path, rows=(("1", "0"), ("2", "1"), ("1", "0"))), GOOD)
+    assert errors == ["manifest.csv line 4: duplicate document_id 1"]
+
+
 def test_unscanned_row_without_text_fails(tmp_path):
     errors, _ = cr.check(_root(tmp_path, texts=()), GOOD)
     assert errors == ["1: manifest text_source=pdf but no text/1.txt"]

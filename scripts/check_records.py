@@ -47,6 +47,9 @@ against it:
      that isn't named fails. These say nothing about which machine this is, so
      rule 6 leaves them out when it decides, and asks nobody to delete them.
 
+ 12. ``manifest.csv`` has one row per ``document_id``. The other rules check the
+     first row only, so a second one fails here (as in ``src/build_index.py``).
+
 ``KNOWN`` lists disagreements already tracked in TODO.md. A known one that no
 longer occurs fails too, so the list cannot go stale. A fetched row that is not
 yet ``told`` is a warning: the requester still needs a message.
@@ -108,7 +111,12 @@ def check(root: Path, wanted_md: str) -> tuple[list[str], list[str]]:
         for col in ("text_source", "source", "source_url"):
             if col not in (rows.fieldnames or []):
                 return [f"manifest.csv has the header from before {col}: run python -m src.ingest_pdf --recheck"], []
-        manifest = {r["document_id"]: r for r in rows}
+        manifest = {}
+        for r in rows:
+            if r["document_id"] in manifest:
+                errors.append(f"manifest.csv line {rows.line_num}: duplicate document_id {r['document_id']}")
+            else:
+                manifest[r["document_id"]] = r
         if "extractor" not in rows.fieldnames:
             warnings.append("manifest.csv has no extractor columns yet: the next ingest adds them, blank for these rows")
     texts = {p.stem for p in (root / "text").glob("*.txt")} if (root / "text").is_dir() else set()

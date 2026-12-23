@@ -21,9 +21,13 @@ import re
 import sys
 from pathlib import Path
 
-from pypdf import PdfReader
+from pypdf import PdfReader, overwrite_configuration
 
 SCAN_PAGE_BYTES = 100
+
+# pypdf stops at 2,000,000 tokens a page. 226108 p. 102, a vector map, needs more (17 MB of drawing
+# operators; 9 s, 300 MB). Set at import, so src/ingest_pdf.py's own extraction gets it too.
+overwrite_configuration(stream_parsing_work_maximum_count=10_000_000)
 
 
 def _squash(text: str) -> str:
